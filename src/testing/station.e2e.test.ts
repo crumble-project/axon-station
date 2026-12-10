@@ -11,6 +11,36 @@ import {
 import { alive, processTree, run, sandboxes, until } from "./support.ts";
 
 const gate = enabled ? test : test.skip;
+gate(
+  "an unadvertised model fails once and its sandbox is confirmed destroyed",
+  async () => {
+    const f = await startStationFixture();
+    try {
+      const id = await f.submit(
+        prompts.question,
+        crypto.randomUUID(),
+        "chatgpt/absent",
+      );
+      const job = await f.waitJob(id, (j) => j.status === "failed");
+      expect(job["failure"]).toContain(
+        'model "chatgpt/absent" was not advertised',
+      );
+      expect(
+        (await f.events()).events.filter(
+          (e) => e.jobId === id && e.type === "terminal",
+        ),
+      ).toHaveLength(1);
+      const dirs = await sandboxes(f.provider);
+      expect(dirs).toHaveLength(1);
+      expect(await Bun.file(join(dirs[0] ?? "", "destroyed")).exists()).toBe(
+        true,
+      );
+    } finally {
+      await f.close();
+    }
+  },
+  45_000,
+);
 async function worker(provider: string) {
   const dirs = await sandboxes(provider);
   expect(dirs).toHaveLength(1);

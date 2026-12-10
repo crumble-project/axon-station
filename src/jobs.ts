@@ -3,7 +3,14 @@ import { Broker, BrokerError } from "./broker";
 import type { BrokerState } from "./broker";
 import type { Ledger } from "./ledger";
 import type { Job } from "./ledger";
-import { attach, create, launch, exportPatch, destroy } from "./railway";
+import {
+  attach,
+  create,
+  launch,
+  exportPatch,
+  destroy,
+  startupFailure,
+} from "./railway";
 
 export class Jobs {
   private locks = new Map<string, Promise<void>>();
@@ -247,6 +254,13 @@ export class Jobs {
       }
     } catch (error) {
       await this.detach(id);
+      if (row.status === "launching") {
+        const reason = await startupFailure(id);
+        if (reason) {
+          this.finalize(row, "failed", reason);
+          return;
+        }
+      }
       throw error;
     }
   }

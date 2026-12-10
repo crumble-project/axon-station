@@ -45,17 +45,20 @@ export function startScriptedSomaServer() {
       }
       const path = new URL(req.url).pathname;
       if (path === "/v1/upstreams") {
-        return Response.json({ upstreams: ["local"] }, { headers });
+        return Response.json({ upstreams: ["chatgpt"] }, { headers });
       }
-      if (path === "/v1/info") {
+      if (
+        path === "/v1/info" &&
+        new URL(req.url).searchParams.get("upstream") === "chatgpt"
+      ) {
         return Response.json(
           {
             holdsConversation: false,
             models: [
               {
-                id: "m",
+                id: "gpt-6.1-sol",
                 contextWindow: 128_000,
-                thinking: ["off", "low", "medium"],
+                thinking: ["minimal", "low", "medium", "high", "xhigh"],
                 input: ["text"],
                 inputPrice: 0,
                 outputPrice: 0,
@@ -69,7 +72,13 @@ export function startScriptedSomaServer() {
         return new Response("Not found", { status: 404 });
       }
       const body = streamBody.parse(await req.json());
-      if (body.upstream !== "local" || body.request.model !== "m") {
+      if (
+        body.upstream !== "chatgpt" ||
+        body.request.model !== "gpt-6.1-sol" ||
+        !["minimal", "low", "medium", "high", "xhigh"].includes(
+          body.request.thinking,
+        )
+      ) {
         return new Response("Unexpected model", { status: 400 });
       }
       const initial = JSON.stringify(
@@ -123,7 +132,7 @@ export function startScriptedSomaServer() {
                   description: "Station fixture child",
                   prompt: "FIXTURE_DELAY_CHILD: return child complete.",
                   run_in_background: true,
-                  model: "local/m",
+                  model: "chatgpt/gpt-6.1-sol",
                   thinking: "off",
                 },
                 "spawn-delayed",

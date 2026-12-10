@@ -309,7 +309,7 @@ git("checkout", "--detach", p["base"])
 with open("/station/home/.axon/connection.json", "w") as f:
     json.dump({"url":p["url"], "token":p["token"], "defaultModel":p["model"]}, f)
 with open("/station/hello.json", "w") as f:
-    json.dump({"version":1,"config":{"storage_dir":"/station/storage","soma":{"endpoint":p["url"],"token":p["token"]},"models":[p["model"]],"default_model":p["model"],"default_thinking":"off"}}, f)
+    json.dump({"version":1}, f)
 with open("/station/input.json", "w") as f:
     json.dump({"base":p["base"],"model":p["model"]}, f)
 os.unlink("/station/input.bundle")
@@ -356,6 +356,26 @@ export async function launch(
     JSON.stringify({ ...input, url: url.href, token }),
   );
   await run(execArgs(id, python(START), true));
+}
+
+export async function startupFailure(id: string): Promise<string | undefined> {
+  const line = await run(
+    execArgs(
+      id,
+      python(String.raw`
+from pathlib import Path
+p = Path("/station/broker.log")
+if p.exists():
+    with p.open(errors="replace") as log:
+        for line in log:
+            prefix = "glia: axon hello (startup_failed): "
+            if line.startswith(prefix):
+                print(line[len(prefix):].strip()[:512])
+                break
+`),
+    ),
+  );
+  return line.trim() || undefined;
 }
 
 export function attach(id: string) {

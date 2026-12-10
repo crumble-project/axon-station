@@ -152,13 +152,17 @@ export async function startStationFixture() {
     request,
     crash,
     start,
-    async submit(prompt: string, id = crypto.randomUUID()) {
+    async submit(
+      prompt: string,
+      id = crypto.randomUUID(),
+      model = "chatgpt/gpt-6.1-sol",
+    ) {
       await request("/v1/jobs", "POST", {
         id,
         owner,
         ...bundle,
         prompt,
-        model: "local/m",
+        model,
       });
       return id;
     },
