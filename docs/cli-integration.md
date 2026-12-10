@@ -64,6 +64,9 @@ Keep the ownership record until that sequence succeeds. Failed deletion retains 
 
 ## Fence, restore, and dispose
 
+Disposing a workspace without session metadata or an active session driver doesn't execute guest fencing.
+Saved sessions still require fencing; failures retain their metadata and workspace holds.
+
 The guest needs Python 3.9+, Git, Axon v1 RPC, and a writable delegated cgroup v2 directory with `cgroup.kill`.
 The default directory is `/sys/fs/cgroup/station-session`; `cgroup` can select another delegated guest directory.
 Only dedicated CLI guests can use this fixed session cgroup. Axon and its tools inherit membership.
@@ -85,3 +88,19 @@ Recovery never repeats a prompt, answer, tool, or uncertain operation. Clients m
 
 Run `bun test src/sessions`. Fixtures cover transfers, scoped relay authorization, bounded adapters, restoration, and guest transport behavior.
 Real provider cgroup delegation, detached Axon, live Soma, and glia interoperability require separately approved integration testing; fixtures don't verify them.
+
+## Local acceptance status
+
+Run `bun src/testing/http-smoke.ts` for the isolated Docker HTTP smoke.
+Run `bun src/testing/http-smoke.ts --suite` for the suite with an isolated home and environment.
+See [smoke evidence](../src/testing/SMOKE-EVIDENCE.md) for verified behavior and remaining acceptance blockers.
+
+The current restricted Docker fixture cannot start sessions: Python and delegated cgroup fencing are unavailable.
+The smoke verifies no-session export rejection, not successful upload, detached execution, reconnect, or export.
+It uses a scripted local model endpoint, not a real model service.
+
+The Microsandbox provider's stop implementation suppresses sandbox stop errors.
+`Workspaces.restart()` therefore isn't proof that an old writer has stopped, especially after Station loses in-memory workspace state.
+Don't replace cgroup fencing with that call alone.
+Provider-based fencing requires an acknowledged stop and verification that the previous machine incarnation cannot execute before recovery.
+No provider restart fallback is implemented.
