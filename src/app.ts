@@ -548,6 +548,12 @@ export async function createApp(
           await Effect.runPromise(workspaces.remove(id));
         }
         if (!action) {
+          await jobs.removeWorkspace(owner, id);
+          registry.db
+            .query(
+              "DELETE FROM events WHERE owner=? AND json_extract(payload,'$.workspaceId')=? AND json_extract(payload,'$.jobId') IS NOT NULL",
+            )
+            .run(owner, external);
           projectDesktopEvents(owner);
           await desktop.onWorkspaceDeleted(id);
           registry.db

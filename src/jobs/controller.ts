@@ -147,6 +147,7 @@ export type JobControllerOptions = {
 export class JobController {
   private readonly active = new Map<string, ActiveJob>();
   private closed = false;
+  private readonly deleting = new Set<string>();
   constructor(private readonly options: JobControllerOptions) {
     options.db.exec(`
       CREATE TABLE IF NOT EXISTS station_jobs (id TEXT PRIMARY KEY, owner TEXT NOT NULL, workspace TEXT NOT NULL, kind TEXT NOT NULL, status TEXT NOT NULL, data TEXT NOT NULL);
@@ -308,6 +309,9 @@ export class JobController {
     const fingerprint = this.fingerprint({ action: "submit", input });
     const safe = await this.clean(input.workspaceId, input, JobSubmission);
     this.transaction(() => {
+      if (this.deleting.has(input.workspaceId)) {
+        throw new JobError("Workspace jobs are being deleted", 409);
+      }
       const existing = this.read(id);
       if (existing) {
         if (existing.owner !== owner) {
@@ -363,6 +367,9 @@ export class JobController {
           );
     this.transaction(() => {
       const job = this.require(id);
+      if (this.deleting.has(job.workspaceId)) {
+        throw new JobError("Workspace jobs are being deleted", 409);
+      }
       if (this.duplicate(id, input.submissionId, fingerprint)) {
         return;
       }
@@ -466,7 +473,7 @@ export class JobController {
       }
       const claimed = this.transaction(() => {
         const job = this.require(id);
-        if (job.status !== "queued") {
+        if (job.status !== "queued" || this.deleting.has(job.workspaceId)) {
           return false;
         }
         if (job.kind === "desktop") {
@@ -630,6 +637,44 @@ export class JobController {
       this.save(current);
       this.event(current, safe);
     });
+  }
+  async removeWorkspace(owner: string, workspaceId: string) {
+    await this.options.assertWorkspace(owner, workspaceId);
+    if (this.deleting.has(workspaceId)) {
+      throw new JobError("Workspace jobs are being deleted", 409);
+    }
+    this.deleting.add(workspaceId);
+    try {
+      const rows = this.options.db
+        .query<{ id: string }, [string, string]>(
+          "SELECT id FROM station_jobs WHERE owner=? AND workspace=?",
+        )
+        .all(owner, workspaceId);
+      for (const { id } of rows) {
+        await this.stop(owner, id);
+      }
+      await Promise.all(rows.map(({ id }) => this.active.get(id)?.done));
+      for (const { id } of rows) {
+        await rm(path.join(this.options.dataDir, "jobs", id), {
+          recursive: true,
+          force: true,
+        });
+      }
+      this.transaction(() => {
+        for (const { id } of rows) {
+          this.options.db
+            .query("DELETE FROM station_job_history WHERE job=?")
+            .run(id);
+          this.options.db
+            .query("DELETE FROM station_job_submissions WHERE job=?")
+            .run(id);
+          this.options.db.query("DELETE FROM station_jobs WHERE id=?").run(id);
+        }
+      });
+    } finally {
+      this.deleting.delete(workspaceId);
+      this.pump();
+    }
   }
   async idle() {
     while (this.active.size) {

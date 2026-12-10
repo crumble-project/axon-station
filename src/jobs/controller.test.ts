@@ -432,6 +432,79 @@ test("startup discards interrupted desktop native storage without replaying it",
   );
 });
 
+test("workspace deletion purges job records, receipts, history and native files", async () => {
+  const { jobs, db, runs, options } = await fixture();
+  await jobs.submit("owner", "job", input());
+  await until(() => runs.length === 1);
+  const native = path.join(options.dataDir, "jobs", "job");
+  await writeFile(path.join(native, "legacy-secret"), "filled-secret");
+  await jobs.removeWorkspace("owner", "workspace");
+  await expect(
+    runs[0]!.options.emit({
+      type: "report",
+      jobId: "job",
+      assignmentId: "one",
+      text: "late-secret",
+    }),
+  ).rejects.toThrow("not found");
+  for (const table of [
+    "station_jobs",
+    "station_job_history",
+    "station_job_submissions",
+  ]) {
+    expect(db.query(`SELECT * FROM ${table}`).all()).toEqual([]);
+  }
+  await expect(jobs.get("owner", "job")).rejects.toThrow("not found");
+  expect(await readdir(path.join(options.dataDir, "jobs"))).toEqual([]);
+});
+
+test("failed native cleanup retains job records for another deletion attempt", async () => {
+  const { jobs, db, runs, options } = await fixture();
+  await jobs.submit("owner", "job", input());
+  await until(() => runs.length === 1);
+  runs[0]!.finish({ status: "completed", sessionId: "session" });
+  await jobs.idle();
+  const nativeRoot = path.join(options.dataDir, "jobs");
+  await rm(nativeRoot, { recursive: true });
+  await writeFile(nativeRoot, "not a directory");
+  await expect(jobs.removeWorkspace("owner", "workspace")).rejects.toThrow();
+  expect(db.query("SELECT id FROM station_jobs").all()).toEqual([
+    { id: "job" },
+  ]);
+  expect(db.query("SELECT job FROM station_job_submissions").all()).toEqual([
+    { job: "job" },
+  ]);
+  await rm(nativeRoot);
+  await jobs.removeWorkspace("owner", "workspace");
+  expect(db.query("SELECT id FROM station_jobs").all()).toEqual([]);
+});
+
+test("workspace deletion leaves another workspace's jobs available", async () => {
+  const { jobs, runs } = await fixture({
+    assertWorkspace: (owner) => {
+      if (owner !== "owner") throw new Error("Not owned");
+    },
+  });
+  await jobs.submit("owner", "job", input());
+  await jobs.submit("owner", "other", {
+    ...input(),
+    workspaceId: "other-workspace",
+  });
+  await until(() => runs.length === 2);
+  await jobs.removeWorkspace("owner", "workspace");
+  expect((await jobs.get("owner", "other")).status).toBe("running");
+});
+
+test("workspace deletion rejects a different owner without stopping their jobs", async () => {
+  const { jobs, runs } = await fixture();
+  await jobs.submit("owner", "job", input());
+  await until(() => runs.length === 1);
+  await expect(jobs.removeWorkspace("stranger", "workspace")).rejects.toThrow(
+    "Not owned",
+  );
+  expect((await jobs.get("owner", "job")).status).toBe("running");
+});
+
 test("event persistence failure rolls back the accepted job", async () => {
   const { jobs, db } = await fixture({
     appendEvent: () => {

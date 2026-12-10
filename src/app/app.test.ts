@@ -154,6 +154,42 @@ test("accepts permitted skill and library MCP for a desktop job", async () => {
   }
 });
 
+test("workspace deletion removes associated jobs and their replayable events", async () => {
+  const f = await desktopJobFixture();
+  try {
+    f.registry.db.query("DELETE FROM station_jobs WHERE id='blocker'").run();
+    expect(
+      (await f.request("/v1/jobs/job", "crumble", "PUT", desktopSubmission))
+        .status,
+    ).toBe(200);
+    f.registry.append("cli", {
+      workspaceId: "new",
+      jobId: "other",
+      type: "report",
+      text: "retain",
+    });
+    expect(
+      (await f.request("/v1/workspaces/new", "crumble", "DELETE")).status,
+    ).toBe(204);
+    for (const table of [
+      "station_jobs",
+      "station_job_history",
+      "station_job_submissions",
+    ]) {
+      expect(f.registry.db.query(`SELECT * FROM ${table}`).all()).toEqual([]);
+    }
+    expect((await f.request("/v1/jobs/job", "crumble")).status).toBe(404);
+    expect(
+      f.registry
+        .events("crumble", 0)
+        .filter(({ event }) => event["jobId"] === "job"),
+    ).toEqual([]);
+    expect(f.registry.events("cli", 0)).toHaveLength(1);
+  } finally {
+    await f.close();
+  }
+});
+
 test("refuses coding-only external MCP from a desktop job", async () => {
   const f = await desktopJobFixture();
   try {

@@ -8,4 +8,6 @@ The controller refuses desktop execution before acquiring desktop tools or start
 
 This trades desktop availability for confidentiality. There is deliberately no environment override or disk fallback. Restoring desktop jobs requires upstream support for a verified non-persisting runtime covering session logs, blobs, context recall, temporary files, and subprocess state. Any recovery snapshot must pass Station redaction and image removal before persistence or publication. Native session resume must remain disabled unless the resumed state is demonstrably sanitized.
 
+Workspace deletion stops and drains its jobs, removes native directories, and transactionally deletes job snapshots, submission receipts, and history. The app also removes their caller-scoped replay events. Failed cleanup prevents successful deletion. Detached sessions are not part of this job cleanup.
+
 Deleting legacy files is not secure erasure of previously written disk blocks, backups, snapshots, or swap. Deployment operators must handle those existing copies separately. This change cannot retroactively remove plaintext written by earlier versions.
