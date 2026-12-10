@@ -25,6 +25,6 @@
     "isolatedModules": true,
     "skipLibCheck": true
   },
-  "include": ["src/**/*.ts", "tools/**/*.ts", "workspace-image/guest.ts", "oxlint.config.ts"],
+  "include": ["src/**/*.ts", "tools/**/*.ts", "oxlint.config.ts"],
   "exclude": ["node_modules"]
 }

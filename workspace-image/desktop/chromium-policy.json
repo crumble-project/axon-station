@@ -1,6 +1,0 @@
-{
-  "PasswordManagerEnabled": false,
-  "EncryptedClientHelloEnabled": false,
-  "QuicAllowed": false,
-  "DownloadDirectory": "/workspace/Downloads"
-}
