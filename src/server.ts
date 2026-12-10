@@ -1,3 +1,4 @@
+import { Answer } from "./answer";
 import { Database } from "bun:sqlite";
 import { z } from "zod";
 import { authenticate } from "./auth";
@@ -24,12 +25,7 @@ const start = Input.extend({
   model: z.string().regex(/^[\w.:-]+\/[\w./:-]+$/),
   prompt: z.string().min(1).max(100_000),
 }).strict();
-const answer = z
-  .object({
-    question_id: z.string().min(1),
-    selected: z.array(z.number().int().nonnegative()).min(1),
-  })
-  .strict();
+
 Bun.serve({
   port: Number(process.env["PORT"] ?? 8080),
   maxRequestBodySize: 70 * 1024 * 1024,
@@ -70,10 +66,8 @@ Bun.serve({
         return json(publicJob(await jobs.stop(owner, id)), 202);
       }
       if (req.method === "POST" && match?.[2] === "answer") {
-        const input = answer.parse(await req.json());
-        return json(
-          await jobs.answer(owner, id, input.question_id, input.selected),
-        );
+        const input = Answer.parse(await req.json());
+        return json(await jobs.answer(owner, id, input));
       }
       return json({ error: "Not found" }, 404);
     } catch (error) {

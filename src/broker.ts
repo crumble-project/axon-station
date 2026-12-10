@@ -1,3 +1,4 @@
+import type { AnswerPayload } from "./answer";
 import type { Subprocess } from "bun";
 import { z } from "zod";
 
@@ -159,7 +160,7 @@ interface HistoryParams {
 type RequestParams =
   | { version: 1 }
   | { text: string; key: string }
-  | { question_id: string; selected: Array<number> }
+  | AnswerPayload
   | { max_bytes: number; before?: number }
   | Record<string, never>;
 interface PendingRequest {
@@ -204,17 +205,9 @@ export class Broker {
     await this.hello();
     return this.request("prompt", { text, key }, promptSchema);
   }
-  async answer(
-    question_id: string,
-    selected: Array<number>,
-  ): Promise<AnswerResult> {
+  async answer(intent: AnswerPayload): Promise<AnswerResult> {
     await this.hello();
-    return this.request(
-      "answer",
-      { question_id, selected },
-      answerSchema,
-      question_id,
-    );
+    return this.request("answer", intent, answerSchema, intent.question_id);
   }
   async summary(settled: Settled): Promise<string | null> {
     const offset = settled.assistant_offset;

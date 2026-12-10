@@ -73,7 +73,25 @@ gate(
       expect(
         f.soma.requests.filter((request) => request.route === prompts.question),
       ).toHaveLength(1);
-      await f.answer(id, q.question_id, [0]);
+      const answerPath = `/v1/jobs/${id}/answer?owner=fixture-owner`;
+      for (const invalid of [
+        {},
+        { text: "yes", selected: [0] },
+        { text: "  " },
+        { selected: [1, 0] },
+      ]) {
+        expect(
+          f.request(answerPath, "POST", {
+            question_id: q.question_id,
+            ...invalid,
+          }),
+        ).rejects.toThrow(/400/);
+      }
+      const reply = { question_id: q.question_id, text: "  free text  " };
+      expect(await f.request(answerPath, "POST", reply)).toMatchObject({
+        duplicate: false,
+        reason: "answered",
+      });
       const second = await f.waitJob(
         id,
         (job) =>
@@ -84,7 +102,10 @@ gate(
       if (!second.question) {
         throw new Error("Missing second question");
       }
-      await f.answer(id, q.question_id, [0]);
+      expect(await f.request(answerPath, "POST", reply)).toMatchObject({
+        duplicate: true,
+        reason: "answered",
+      });
       expect(f.answer(id, q.question_id, [1])).rejects.toThrow(
         /409.*"reason":"answered"/,
       );

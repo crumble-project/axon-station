@@ -1,3 +1,4 @@
+import { Answer } from "./answer";
 import type { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
 import { z } from "zod";
@@ -46,9 +47,7 @@ const Record = z.object({
     })
     .passthrough()
     .optional(),
-  answerIntent: z
-    .object({ question_id: z.string(), selected: z.array(z.number()) })
-    .optional(),
+  answerIntent: Answer.optional(),
   result: z
     .discriminatedUnion("kind", [
       z.object({ kind: z.literal("no-change"), base: z.string() }),

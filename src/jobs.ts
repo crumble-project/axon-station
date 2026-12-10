@@ -1,3 +1,4 @@
+import type { AnswerPayload } from "./answer";
 import { Broker, BrokerError } from "./broker";
 import type { BrokerState } from "./broker";
 import type { Ledger } from "./ledger";
@@ -96,25 +97,19 @@ export class Jobs {
       });
     });
   }
-  answer(
-    owner: string,
-    id: string,
-    question_id: string,
-    selected: Array<number>,
-  ) {
+  answer(owner: string, id: string, intent: AnswerPayload) {
     return this.exclusive(owner, id, async (row) => {
       if (!row.sandboxId || !["running", "waiting"].includes(row.status)) {
         throw new Error("No active worker");
       }
       if (
         row.answerIntent &&
-        JSON.stringify(row.answerIntent) !==
-          JSON.stringify({ question_id, selected })
+        JSON.stringify(row.answerIntent) !== JSON.stringify(intent)
       ) {
         throw new Error("Another answer is awaiting confirmation");
       }
-      row.answerIntent = { question_id, selected };
-      this.db.update(row, "answer_queued", { question_id });
+      row.answerIntent = intent;
+      this.db.update(row, "answer_queued", { question_id: intent.question_id });
       return this.deliverAnswer(row, row.sandboxId);
     });
   }
@@ -124,10 +119,7 @@ export class Jobs {
       throw new Error("Missing answer intent");
     }
     try {
-      const reply = await this.broker(id).answer(
-        intent.question_id,
-        intent.selected,
-      );
+      const reply = await this.broker(id).answer(intent);
       delete row.answerIntent;
       if (row.question?.question_id === intent.question_id) {
         delete row.question;
