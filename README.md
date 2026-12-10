@@ -65,9 +65,17 @@ Run one Station process, not replicas sharing a volume. The host needs Bun, Git,
 
 The [Railway smoke procedure](docs/railway-smoke.md) includes checkpoint preparation, credential boundaries, retention, and cleanup details.
 
+## Deploy on Railway
+
+Create an empty service with one replica and a volume mounted at `/data`. Set `STATION_DB=/data/station.sqlite` and `PORT=8080`. Generate a Railway HTTPS domain targeting port 8080. The Dockerfile pins Bun and the Railway CLI; the worker binaries belong in the sandbox checkpoint, not in this image.
+
+Set the variables above on the service. Add `RAILWAY_TOKEN` from **Project Settings → Tokens**, scoped to the environment where the sandboxes run. Use a separate random `STATION_TOKEN` for callers. Workers receive the model credential, so limit it to the operations you trust job code to perform. Without `STATION_MODEL_TOKEN`, new jobs return `503`; previously recorded results remain readable.
+
+From the desired Station checkout, run `railway up --project PROJECT_ID --environment ENVIRONMENT --service SERVICE`. The Dockerfile and `railway.toml` define startup and the health check. Redeploy from a reviewed commit when you update the service.
+
 ## HTTP API
 
-Every route requires the bearer token. Except for start, every route also requires the `owner` query parameter.
+`GET /health` returns an empty `200` response without authentication. Every other route requires the bearer token. Except for start, every job route also requires the `owner` query parameter.
 
 | Method and route | Purpose |
 | --- | --- |

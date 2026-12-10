@@ -30,14 +30,24 @@ Bun.serve({
   port: Number(process.env["PORT"] ?? 8080),
   maxRequestBodySize: 70 * 1024 * 1024,
   async fetch(req) {
+    const { pathname, searchParams } = new URL(req.url);
+    if (req.method === "GET" && pathname === "/health") {
+      return new Response(null, { status: 200 });
+    }
     if (!authenticate(req, { crumble: token })) {
       return json({ error: "Unauthorized" }, 401);
     }
-    const { pathname, searchParams } = new URL(req.url);
     const owner = searchParams.get("owner");
     try {
       if (req.method === "POST" && pathname === "/v1/jobs") {
-        const row = ledger.start(start.parse(await req.json()));
+        const input = start.parse(await req.json());
+        if (
+          !process.env["STATION_MODEL_TOKEN"] &&
+          !ledger.get(input.owner, input.id)
+        ) {
+          return json({ error: "Model access is not configured" }, 503);
+        }
+        const row = ledger.start(input);
         return json(publicJob(row), 202);
       }
       if (!owner) {
