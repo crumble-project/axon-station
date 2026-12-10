@@ -1,0 +1,10 @@
+.thunar infobar,
+.thunar infobar * {
+  min-height: 0;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  font-size: 0;
+  background: none;
+  box-shadow: none;
+}
