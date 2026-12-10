@@ -9,10 +9,12 @@ const streamRequest = z.object({
           role: z.string().optional(),
           blocks: z
             .array(
-              z.object({
-                type: z.string().optional(),
-                text: z.string().optional(),
-              }),
+              z
+                .object({
+                  type: z.string().optional(),
+                  text: z.string().optional(),
+                })
+                .passthrough(),
             )
             .optional(),
         }),

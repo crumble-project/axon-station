@@ -169,6 +169,7 @@ export async function createApp(
     db: registry.db,
     dataDir: join(config.dataDir, "jobs"),
     ...(config.axonBin && { axonBin: config.axonBin }),
+    ...(config.desktopRamDir && { desktopRamDir: config.desktopRamDir }),
     workspace: {
       keepAwake: (id) => workspaces.keepAwake(id),
       sync: (id) => Effect.runPromise(workspaces.sync(id)),

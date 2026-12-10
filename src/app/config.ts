@@ -70,6 +70,7 @@ export const Configuration = z.object({
     })
     .default("http://127.0.0.1:7339"),
   axonBin: z.string().optional(),
+  desktopRamDir: z.string().optional(),
   models: z
     .record(z.string().regex(/^[A-Za-z0-9_-]{1,128}$/), Model)
     .default({}),
@@ -119,6 +120,7 @@ export function configuration(
     namePrefix: env["STATION_NAME_PREFIX"],
     relayOrigin: env["STATION_RELAY_ORIGIN"],
     axonBin: env["STATION_AXON_BIN"],
+    desktopRamDir: env["STATION_DESKTOP_RAM_DIR"],
     models: z.json().parse(JSON.parse(env["STATION_MODEL_ROUTES"] ?? "{}")),
     mcp: z.json().parse(JSON.parse(env["STATION_MCP_ROUTES"] ?? "[]")),
     login: env["STATION_LOGIN_ORIGIN"]

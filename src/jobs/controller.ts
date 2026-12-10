@@ -4,6 +4,7 @@ import { mkdir, rm } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
 import { JobEngine } from "./engine";
+import { cleanRamAssignments, createRamAssignment } from "./ram-runtime";
 import { sanitizeNativeStorage } from "./native-storage";
 import type { JobEngineOptions, JobEvent } from "./engine";
 import type { AxonClientTool } from "./conversation-session";
@@ -140,6 +141,7 @@ export type JobControllerOptions = {
   redact(workspaceId: string, text: string): Promise<string>;
   appendEvent(event: StationJobEvent, owner: string): void;
   axonBin?: string;
+  desktopRamDir?: string;
   createEngine?: (options: JobEngineOptions) => Engine;
   onError?: (error: unknown) => void;
 };
@@ -430,6 +432,9 @@ export class JobController {
     if (this.active.size) {
       throw new Error("Cannot recover an active controller");
     }
+    if (this.options.desktopRamDir) {
+      await cleanRamAssignments(this.options.desktopRamDir);
+    }
     for (const { id } of this.options.db
       .query<{ id: string }, []>(
         "SELECT id FROM station_jobs WHERE kind='desktop'",
@@ -514,13 +519,19 @@ export class JobController {
   }
   private async execute(id: string, active: ActiveJob) {
     const job = this.require(id);
-    const storageDir = path.join(this.options.dataDir, "jobs", id);
+    let storageDir = path.join(this.options.dataDir, "jobs", id);
+    let scratch: Awaited<ReturnType<typeof createRamAssignment>> | undefined;
+    let tools: ReadonlyArray<AxonClientTool> | undefined;
     let transport:
       Awaited<ReturnType<JobControllerOptions["guest"]>> | undefined;
     try {
       if (job.kind === "desktop") {
         await rm(storageDir, { recursive: true, force: true });
-        throw new Error("Desktop native jobs require a non-persisting runtime");
+        if (!this.options.desktopRamDir) {
+          throw new Error("Desktop requires configured RAM-only storage");
+        }
+        scratch = await createRamAssignment(this.options.desktopRamDir);
+        storageDir = scratch.directory;
       }
       await this.options.assertWorkspace(job.owner, job.workspaceId);
       const approved = await this.options.approveEndpoints(
@@ -528,13 +539,19 @@ export class JobController {
         job.input,
         id,
       );
-      transport = await this.options.guest(job.workspaceId);
+      if (job.kind === "coding") {
+        transport = await this.options.guest(job.workspaceId);
+      } else {
+        tools = await this.options.desktop(job.owner, job.workspaceId, job.id);
+      }
       if (this.read(id)?.status !== "running") {
         return;
       }
-      await sanitizeNativeStorage(storageDir, (text) =>
-        this.options.redact(job.workspaceId, text),
-      );
+      if (job.kind === "coding") {
+        await sanitizeNativeStorage(storageDir, (text) =>
+          this.options.redact(job.workspaceId, text),
+        );
+      }
       const cwd = path.join(storageDir, "host-empty");
       await mkdir(cwd, { recursive: true, mode: 0o700 });
       if (this.read(id)?.status !== "running") {
@@ -552,7 +569,13 @@ export class JobController {
         ...(this.options.axonBin && { axonBin: this.options.axonBin }),
         ...(transport && { guest: transport.config }),
         workspace: this.options.workspace,
-        ...(job.sessionId && { resume: job.sessionId }),
+        ...(tools && {
+          desktopTools: tools,
+          redactDesktop: (text: string) =>
+            this.options.redact(job.workspaceId, text),
+        }),
+        ...(job.kind === "coding" &&
+          job.sessionId && { resume: job.sessionId }),
         emit: (event) => this.acceptEvent(job, event),
       });
       active.engine = engine;
@@ -575,7 +598,7 @@ export class JobController {
             ? "failed"
             : safe.status;
         current.detail = safe.detail;
-        current.sessionId = safe.sessionId;
+        current.sessionId = job.kind === "coding" ? safe.sessionId : undefined;
         this.status(current);
       });
     } catch (error) {
@@ -592,7 +615,7 @@ export class JobController {
           job.kind === "desktop" ? undefined : current.sessionId;
         current.detail =
           job.kind === "desktop"
-            ? "Desktop native jobs disabled: a verified non-persisting Axon runtime is required. Previous effects may be uncertain."
+            ? "Desktop requires protected tools and verified RAM-only non-persisting runtime. Previous effects may be uncertain."
             : "Job failed; previous effects may be uncertain. Explicit retry required.";
         this.status(current);
       });
@@ -603,7 +626,7 @@ export class JobController {
       } finally {
         try {
           if (job.kind === "desktop") {
-            await rm(storageDir, { recursive: true, force: true });
+            await scratch?.close();
           } else {
             await sanitizeNativeStorage(storageDir, (text) =>
               this.options.redact(job.workspaceId, text),
@@ -616,6 +639,12 @@ export class JobController {
     }
   }
   private async acceptEvent(job: JobRecord, event: JobEvent) {
+    if (
+      job.kind === "desktop" &&
+      (event.type === "history" || event.type === "session")
+    ) {
+      return;
+    }
     const safe = await this.clean(job.workspaceId, event, EventSchema);
     this.transaction(() => {
       const current = this.require(job.id);

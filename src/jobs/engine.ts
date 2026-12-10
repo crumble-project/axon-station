@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { verifyRamDirectory } from "./ram-runtime";
+import { protectTools } from "./protected-tools";
 import { AxonConversationSession } from "./conversation-session";
 import type { AxonClientTool, AxonModelBackend } from "./conversation-session";
 import type { WorkspaceToolHookTarget } from "./guest-bridge";
@@ -40,6 +42,7 @@ export type JobEngineOptions = {
   guest?: RpcGuestConfig;
   workspace: WorkspaceToolHookTarget;
   desktopTools?: ReadonlyArray<AxonClientTool>;
+  redactDesktop?: (text: string) => Promise<string>;
   mcp?: {
     servers: ReadonlyArray<McpServerInput>;
     trustedUrls: ReadonlyArray<string>;
@@ -81,10 +84,21 @@ export class JobEngine {
     if (o.kind === "coding" && !o.guest?.command.length) {
       throw new Error("Coding requires an explicit guest transport");
     }
+    let desktopTools: ReadonlyArray<AxonClientTool> = [];
     if (o.kind === "desktop") {
-      throw new Error(
-        "Desktop native jobs disabled: Axon RPC requires plaintext session storage; a verified non-persisting runtime is required",
-      );
+      await verifyRamDirectory(o.storageDir);
+      await verifyRamDirectory(o.cwd);
+      if (o.resume || o.guest || !o.desktopTools?.length || !o.redactDesktop) {
+        throw new Error(
+          "Desktop requires protected tools and redaction, without native resume or guest tools",
+        );
+      }
+      desktopTools = protectTools(o.desktopTools, o.redactDesktop);
+      if (o.mcp?.servers.length) {
+        throw new Error(
+          "Desktop MCP results lack a verified protection boundary",
+        );
+      }
     }
     if (
       o.mcp &&
@@ -173,8 +187,21 @@ export class JobEngine {
           cwd: o.cwd,
           backend: o.backend,
           axonBin: o.axonBin,
-          resume: o.resume,
-          env: { HOME: o.storageDir, AXON_HOME: o.storageDir },
+          resume: o.kind === "coding" ? o.resume : undefined,
+          env: {
+            HOME: o.storageDir,
+            AXON_HOME: o.storageDir,
+            ...(o.kind === "desktop" && {
+              TMPDIR: o.storageDir,
+              TMP: o.storageDir,
+              TEMP: o.storageDir,
+              XDG_RUNTIME_DIR: o.storageDir,
+              XDG_CACHE_HOME: o.storageDir,
+              XDG_CONFIG_HOME: o.storageDir,
+              XDG_STATE_HOME: o.storageDir,
+              XDG_DATA_HOME: o.storageDir,
+            }),
+          },
           host: {
             system:
               "You execute Station jobs. Work only in the provided guest or protected desktop. Never use host files or tools. Report results clearly. After ask_owner, end the turn immediately.",
@@ -182,29 +209,27 @@ export class JobEngine {
               { name: "assignment_context", text: assignment.context },
             ],
           },
-          guest: o.guest,
-          coding: true,
+          guest: o.kind === "coding" ? o.guest : undefined,
+          coding: o.kind === "coding",
           workspaces: o.workspace,
-          builtins: [
-            "codemode",
-            "context_recall",
-            "read",
-            "write",
-            "edit",
-            "bash",
-          ],
-          clientTools: [ask],
+          builtins:
+            o.kind === "coding"
+              ? ["codemode", "context_recall", "read", "write", "edit", "bash"]
+              : ["codemode", "context_recall"],
+          clientTools: [ask, ...desktopTools],
           mcpServers: o.mcp?.servers,
           trustedMcpUrls: o.mcp?.trustedUrls,
           autoContinue: false,
         });
-        await o.emit({
-          type: "session",
-          jobId: o.jobId,
-          assignmentId: assignment.assignmentId,
-          sessionId: this.session.sessionId,
-          interrupted: this.session.initialState.interrupted,
-        });
+        if (o.kind === "coding") {
+          await o.emit({
+            type: "session",
+            jobId: o.jobId,
+            assignmentId: assignment.assignmentId,
+            sessionId: this.session.sessionId,
+            interrupted: this.session.initialState.interrupted,
+          });
+        }
         if (this.session.initialState.interrupted) {
           await o.emit({
             type: "interrupted",
@@ -215,6 +240,9 @@ export class JobEngine {
           });
         }
       } else {
+        if (o.kind === "desktop") {
+          throw new Error("Desktop native sessions are assignment-local");
+        }
         await this.session.setTools({ tools: [ask] });
       }
       const session = this.session;
@@ -258,13 +286,15 @@ export class JobEngine {
         throw eventFailure.cause;
       }
       const state = await session.state();
-      const page = await session.historyPage({ max_bytes: 256 * 1024 });
-      await o.emit({
-        type: "history",
-        jobId: o.jobId,
-        assignmentId: assignment.assignmentId,
-        page,
-      });
+      if (o.kind === "coding") {
+        const page = await session.historyPage({ max_bytes: 256 * 1024 });
+        await o.emit({
+          type: "history",
+          jobId: o.jobId,
+          assignmentId: assignment.assignmentId,
+          page,
+        });
+      }
       await o.emit({
         type: "usage",
         jobId: o.jobId,

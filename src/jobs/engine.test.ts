@@ -74,7 +74,7 @@ test("desktop native execution refuses plaintext storage before writing anything
     workspaceId: "workspace",
     kind: "desktop",
     cwd: root,
-    storageDir: path.join(root, "must-not-exist"),
+    storageDir: root,
     backend: { kind: "scripted", replies: [] },
     workspace: {
       keepAwake: () => {
@@ -93,7 +93,7 @@ test("desktop native execution refuses plaintext storage before writing anything
       task: "filled-secret",
       context: "screenshot",
     }),
-  ).rejects.toThrow("non-persisting runtime");
+  ).rejects.toThrow("RAM-only");
   expect(readdirSync(root)).toEqual([]);
 });
 test("refuses an omitted guest transport instead of launching on the host", () => {
