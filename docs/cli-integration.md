@@ -7,6 +7,8 @@
 Supply `workspaces` from `createWorkspaceService`, a `FileSessionStore`, a guest-reachable `relayOrigin`, and an operator-owned `resolveRoute(routeId)`.
 Create and durably publish the metadata directory before accepting sessions.
 The resolver returns `SessionModelUpstream`: `endpoint`, `bearer`, `models`, `model`, `thinking`, and exact allowed POST `paths`.
+For Soma v2, use the service origin as `endpoint`, qualified model IDs such as `local/m`, and `/v1/stream` as the POST path.
+Application model routes default to `/v1/stream`.
 Upstream credentials remain on Station. Guests receive only random, revocable workspace-scoped relay credentials through Axon's hello handshake.
 
 The parent must authenticate the separate CLI credential and verify ownership and dedicated CLI workspace kind before calling these handlers.
@@ -18,11 +20,16 @@ Do not expose bot, job, credential, or generic execution endpoints to CLI caller
 | `PUT /v1/workspaces/:id/session` | `upload(id: string, request: Request): Promise<Response>` |
 | `GET /v1/workspaces/:id/session/export` | `export(id: string, request: Request): Promise<Response>` |
 | `GET /v1/workspaces/:id/session/rpc` | After upgrade: `attach(id: string, socket: SessionSocket): { receive(message: string \| Uint8Array): Promise<void>; detach(): void }` |
-| `POST /v1/workspaces/:id/session/model/PATH` | `model(id: string, path: string, request: Request): Promise<Response>` |
+| `GET` or `POST /v1/workspaces/:id/session/model/PATH` | `model(id: string, path: string, request: Request): Promise<Response>` |
 
 The model route uses its **guest relay bearer**, not the CLI credential. Preserve the leading slash in `path`.
-The handler checks the bearer, workspace, exact configured path, and top-level JSON `model` against the approved models.
-It forwards only JSON and the host-owned upstream bearer. Redirects, arbitrary origins, and guest-supplied headers aren't forwarded.
+The handler checks the bearer, workspace, exact configured POST path, and requested model against the approved models.
+For Soma v2 streams, it validates `upstream` plus nested `request.model`; other configured POST paths use top-level `model`.
+Authenticated GET discovery supports only `/v1/upstreams` and `/v1/info?upstream=APPROVED_UPSTREAM`.
+Replace `APPROVED_UPSTREAM` with an upstream from the configured qualified model IDs.
+Discovery filters out unapproved upstreams and models; extra query parameters are rejected.
+The relay forwards only JSON and the host-owned upstream bearer, preserving the `Soma-Protocol` response header.
+Redirects, arbitrary origins, and guest-supplied headers aren't forwarded.
 Model requests are limited to 8 MiB, responses to 64 MiB, and upstream calls to 120 seconds. Streaming responses retain backpressure.
 
 `SessionSocket` supplies `send(text): boolean`, `close(code, reason): void`, and `bufferedAmount: number`.
@@ -67,12 +74,28 @@ Keep the ownership record until that sequence succeeds. Failed deletion retains 
 Disposing a workspace without session metadata or an active session driver doesn't execute guest fencing.
 Saved sessions still require fencing; failures retain their metadata and workspace holds.
 
-The guest needs Python 3.9+, Git, Axon v1 RPC, and a writable delegated cgroup v2 directory with `cgroup.kill`.
+The guest needs Python 3.9+, Git, and Axon v1 RPC.
+By default, it also needs a writable delegated cgroup v2 directory with `cgroup.kill`.
 The default directory is `/sys/fs/cgroup/station-session`; `cgroup` can select another delegated guest directory.
 Only dedicated CLI guests can use this fixed session cgroup. Axon and its tools inherit membership.
 Fencing rotates a guest generation under a lock, kills all members, and waits for `populated 0`.
 Delayed launchers from older generations cannot join or execute after recovery. Missing delegation fails closed.
 The service never substitutes host execution. RPC uses a clean guest environment, discards stderr, and keeps stdin independent of sockets.
+
+A provider can instead implement optional `Workspaces.fenceSessionWriters(workspace, control, generation)`.
+`MachineWorkspaces` and the application workspace wrapper preserve this capability.
+Before returning, the implementation must:
+
+- Rotate `control/generation` under `control/lock`, using the same guest lock as command and RPC launchers.
+- Stop every previous guest writer, including descendants and machines left by earlier Station processes.
+- Verify termination against an immutable machine identity before restarting execution.
+- Preserve the checkout, saved session, and generation files when restarting the guest.
+- Reject uncertain stop outcomes and prevent delayed old launchers from executing after restart.
+
+Only this explicit capability replaces cgroup membership. Generation validation remains mandatory for both commands and RPC launches.
+A failed capability call revokes launch permission and never falls back to another mechanism.
+Providers must resolve previous machine incarnations independently of Station's in-memory workspace map.
+Neither production provider currently implements this capability; their default cgroup requirement remains unchanged.
 
 Call `restore(): Promise<RestoreResult[]>` before accepting traffic. It enumerates stored records, acquires holds, fences old writers, and resumes saved sessions.
 Each result contains `workspace` and either `record` or an error code. Failed imports and unsaved conversations aren't replayed or replaced.
@@ -87,7 +110,7 @@ Supported methods are `state`, `models`, `history_page`, `tool_result`, `prompt`
 Recovery never repeats a prompt, answer, tool, or uncertain operation. Clients must reconcile Axon state and history before retrying.
 
 Run `bun test src/sessions`. Fixtures cover transfers, scoped relay authorization, bounded adapters, restoration, and guest transport behavior.
-Real provider cgroup delegation, detached Axon, live Soma, and glia interoperability require separately approved integration testing; fixtures don't verify them.
+Real provider cgroup delegation, live Soma, and glia interoperability require separately approved integration testing; fixtures don't verify them.
 
 ## Local acceptance status
 
@@ -95,12 +118,22 @@ Run `bun src/testing/http-smoke.ts` for the isolated Docker HTTP smoke.
 Run `bun src/testing/http-smoke.ts --suite` for the suite with an isolated home and environment.
 See [smoke evidence](../src/testing/SMOKE-EVIDENCE.md) for verified behavior and remaining acceptance blockers.
 
-The current restricted Docker fixture cannot start sessions: Python and delegated cgroup fencing are unavailable.
-The smoke verifies no-session export rejection, not successful upload, detached execution, reconnect, or export.
-It uses a scripted local model endpoint, not a real model service.
+Build the disposable session image before running the smoke:
+
+```sh
+docker build --pull=false -t station-session-smoke:local -f src/testing/Dockerfile .
+STATION_DOCKER_SESSION_TEST=1 bun test src/testing/http-smoke.test.ts
+```
+
+The restricted Docker fixture verifies upload, real Axon RPC attach, detached guest tool execution, reconnect, and export.
+Export restores dirty tracked files, untracked files, and a saved conversation that reopens with the same session ID.
+Its explicit fence capability stops and verifies a test-owned container, then restarts its private writable layer.
+A separate probe verifies termination of an escaped descendant and rejection of a stale launcher.
+Guests remain networkless; a test-only stdio bridge reaches Station's model HTTP route.
+The smoke uses a scripted local model endpoint, not a real model service.
 
 The Microsandbox provider's stop implementation suppresses sandbox stop errors.
 `Workspaces.restart()` therefore isn't proof that an old writer has stopped, especially after Station loses in-memory workspace state.
 Don't replace cgroup fencing with that call alone.
 Provider-based fencing requires an acknowledged stop and verification that the previous machine incarnation cannot execute before recovery.
-No provider restart fallback is implemented.
+No production provider restart fallback is implemented. The disposable Docker capability doesn't establish production crash-recovery guarantees.

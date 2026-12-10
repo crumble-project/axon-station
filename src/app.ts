@@ -736,10 +736,15 @@ export async function createApp(
         upgrade(request: Request, options: { data: SocketData }): boolean;
       },
     ) {
+      const upgradeRequest = request;
       request = new Request(request, {
         signal: AbortSignal.any([request.signal, shutdownSignal.signal]),
       });
-      const task = route(request, server).catch((error: unknown) => {
+      const upgradeServer = server && {
+        upgrade: (_request: Request, options: { data: SocketData }) =>
+          server.upgrade(upgradeRequest, options),
+      };
+      const task = route(request, upgradeServer).catch((error: unknown) => {
         if (
           error instanceof Error &&
           ["ZodError", "SyntaxError"].includes(error.name)

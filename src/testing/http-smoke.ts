@@ -11,6 +11,8 @@ import { createApp } from "../app";
 import type { SocketData } from "../app";
 import { Configuration } from "../app/config";
 import { StationRegistry } from "../registry";
+import { sessionHttpSmoke } from "./session-http-smoke";
+import { writerFenceSmoke } from "./writer-fence-smoke";
 
 async function isolated(root: string) {
   const axonBin = process.env["STATION_TEST_AXON_BIN"] ?? Bun.which("axon");
@@ -27,8 +29,18 @@ async function isolated(root: string) {
   assert.equal(await version.exited, 0, versionError);
   const docker = await dockerSmokeMachines(process.env["STATION_SMOKE_IMAGE"]);
   const workspace = createMachineWorkspaceService(docker.machines, "smoke");
+  let detachedToolFinished!: () => void;
+  const detachedWork = new Promise<void>((resolve) => {
+    detachedToolFinished = resolve;
+  });
   using soma = startScriptedSomaServer({
     token: "disposable-soma-token",
+    replyDelayMs: 200,
+    onStream: ({ turn }) => {
+      if (turn === 4) {
+        detachedToolFinished();
+      }
+    },
     replies: [
       {
         blocks: [
@@ -41,6 +53,20 @@ async function isolated(root: string) {
         ],
       },
       { blocks: [{ type: "text", text: "Disposable job complete" }] },
+      {
+        blocks: [
+          {
+            type: "tool_call",
+            callId: "session-write",
+            name: "bash",
+            args: {
+              command:
+                "printf detached-proof > proof.txt; printf changed > tracked.txt",
+            },
+          },
+        ],
+      },
+      { blocks: [{ type: "text", text: "Detached session complete" }] },
     ],
   });
   const tokens = {
@@ -54,6 +80,14 @@ async function isolated(root: string) {
     desktopKey: "ab".repeat(32),
     axonBin,
     models: {
+      session: {
+        owner: "cli",
+        endpoint: soma.url,
+        bearer: "disposable-soma-token",
+        models: ["local/m"],
+        model: "local/m",
+        thinking: "off",
+      },
       local: {
         owner: "crumble",
         endpoint: soma.url,
@@ -81,6 +115,7 @@ async function isolated(root: string) {
       websocket: app.websocket,
     });
     const origin = server.url;
+    docker.modelOrigin(origin.origin);
     const request = (
       route: string,
       value?: unknown,
@@ -295,6 +330,16 @@ async function isolated(root: string) {
     const exportBody = await exported.text();
     assert.equal(exported.status, 409, exportBody);
     assert.match(exportBody, /recovery_required/);
+    const cliSession = await sessionHttpSmoke(
+      root,
+      origin,
+      tokens.cli,
+      detachedWork,
+    );
+    const writerFence = await writerFenceSmoke(
+      workspace.workspaces,
+      docker.fences,
+    );
     const removed = await request(
       "/v1/workspaces/workspace",
       undefined,
@@ -318,14 +363,9 @@ async function isolated(root: string) {
           bun: Bun.version,
           axon: { binary: axonBin, version: axonVersion },
           guest,
-          cliSession: {
-            acceptance: "blocked",
-            upload: "Not attempted: guest fencing prerequisites unavailable",
-            export: { status: exported.status, body: exportBody },
-            execution:
-              "Not attempted: no secure delegated cgroup in restricted Docker guest",
-            detach: "Not exercised: no guest session could safely start",
-          },
+          cliSession,
+          writerFence,
+          fences: docker.fences,
           deletion: {
             status: removed.status,
             body: deletionBody,
@@ -343,11 +383,18 @@ async function isolated(root: string) {
             "idempotent submission",
             "SSE durable event replay",
             "CLI session export fails closed without a saved session",
+            "real session upload and Axon RPC WebSocket hello/history",
+            "guest tool finishes while controller is detached",
+            "reconnect preserves session and saved history",
+            "export restores dirty tracked and untracked checkout files",
+            "post-export reconnect resumes the same saved conversation",
+            "verified container stop fences an escaped previous writer",
+            "stale generation launcher fails after fencing",
           ],
           limitations: [
             "Uses createApp with a test-only Docker workspace adapter, not production provider provisioning or src/server.ts startup",
-            "No CLI remote-session cgroup delegation, desktop, cloud provider, or VM durability tested",
-            "Docker /workspace is disposable tmpfs; sync is intentionally a no-op",
+            "No desktop, cloud provider, or VM durability tested",
+            "Docker /workspace is a disposable private writable layer; sync is intentionally a no-op",
           ],
         },
         null,

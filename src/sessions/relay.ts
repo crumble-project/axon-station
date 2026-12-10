@@ -2,6 +2,7 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import { Schema } from "effect";
 import type { ModelRoute } from "./index";
 import { boundedBody, boundedResponse } from "./transport";
+import { ObjectFrame } from "./protocol";
 
 export interface SessionModelUpstream {
   endpoint: string;
@@ -17,6 +18,20 @@ type Grant = {
   abort: AbortController;
 };
 const ModelInput = Schema.Struct({ model: Schema.String });
+const StreamInput = Schema.Struct({
+  upstream: Schema.String,
+  request: ModelInput,
+});
+const ModelInfo = Schema.StructWithRest(
+  Schema.Struct({
+    models: Schema.Array(
+      Schema.StructWithRest(Schema.Struct({ id: Schema.String }), [
+        ObjectFrame,
+      ]),
+    ),
+  }),
+  [ObjectFrame],
+);
 
 export class SessionModelRelay {
   private grants = new Map<string, Grant>();
@@ -110,29 +125,74 @@ export class SessionModelRelay {
     ) {
       return Response.json({ error: "Unauthorized" }, { status: 401 });
     }
-    if (request.method !== "POST" || !grant.upstream.paths.includes(path)) {
+    const discovery =
+      request.method === "GET" && ["/v1/upstreams", "/v1/info"].includes(path);
+    if (
+      (!discovery && request.method !== "POST") ||
+      (!discovery && !grant.upstream.paths.includes(path))
+    ) {
       return Response.json(
         { error: "Model path unavailable" },
         { status: 404 },
       );
     }
-    let body: Uint8Array;
+    let body: Uint8Array | undefined;
+    let upstream: string | undefined;
+    if (discovery) {
+      const params = new URL(request.url).searchParams;
+      if (path === "/v1/upstreams" && params.size === 0) {
+        return Response.json(
+          {
+            upstreams: [
+              ...new Set(
+                grant.upstream.models.map((model) => model.split("/")[0]),
+              ),
+            ],
+          },
+          { headers: { "soma-protocol": "2" } },
+        );
+      }
+      upstream = params.get("upstream") ?? undefined;
+      if (
+        path !== "/v1/info" ||
+        params.size !== 1 ||
+        !upstream ||
+        !grant.upstream.models.some((model) => model.startsWith(upstream + "/"))
+      ) {
+        return Response.json(
+          { error: "Unapproved model upstream" },
+          { status: 400 },
+        );
+      }
+    }
     try {
-      body = await boundedBody(request, 8 * 1024 * 1024);
-      const model = Schema.decodeUnknownSync(ModelInput)(
-        JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(body)),
-      ).model;
-      if (!grant.upstream.models.includes(model)) {
-        throw new Error("Unapproved model");
+      if (!discovery) {
+        body = await boundedBody(request, 8 * 1024 * 1024);
+        const input: unknown = JSON.parse(
+          new TextDecoder("utf-8", { fatal: true }).decode(body),
+        );
+        const model =
+          path === "/v1/stream"
+            ? (() => {
+                const parsed = Schema.decodeUnknownSync(StreamInput)(input);
+                return `${parsed.upstream}/${parsed.request.model}`;
+              })()
+            : Schema.decodeUnknownSync(ModelInput)(input).model;
+        if (!grant.upstream.models.includes(model)) {
+          throw new Error("Unapproved model");
+        }
       }
     } catch {
       return Response.json({ error: "Invalid model request" }, { status: 400 });
     }
     try {
-      const target = grant.upstream.endpoint.replace(/\/$/, "") + path;
+      const target =
+        grant.upstream.endpoint.replace(/\/$/, "") +
+        path +
+        (discovery ? new URL(request.url).search : "");
       const response = await this.fetcher(target, {
-        method: "POST",
-        body: Buffer.from(body),
+        method: request.method,
+        ...(body && { body: Buffer.from(body) }),
         headers: {
           authorization: `Bearer ${grant.upstream.bearer}`,
           "content-type": "application/json",
@@ -148,7 +208,33 @@ export class SessionModelRelay {
         await response.body?.cancel();
         throw new Error("Redirect refused");
       }
-      return boundedResponse(response, 64 * 1024 * 1024);
+      if (discovery) {
+        if (!response.ok) {
+          return boundedResponse(response, 64 * 1024 * 1024);
+        }
+        const info = Schema.decodeUnknownSync(ModelInfo)(
+          await boundedResponse(response, 64 * 1024 * 1024).json(),
+        );
+        return Response.json(
+          {
+            ...info,
+            models: info.models.filter((model) =>
+              grant.upstream.models.includes(`${upstream}/${model.id}`),
+            ),
+          },
+          {
+            headers: {
+              "soma-protocol": response.headers.get("soma-protocol") ?? "",
+            },
+          },
+        );
+      }
+      const result = boundedResponse(response, 64 * 1024 * 1024);
+      const protocol = response.headers.get("soma-protocol");
+      if (protocol) {
+        result.headers.set("soma-protocol", protocol);
+      }
+      return result;
     } catch {
       return Response.json(
         { error: "Model relay unavailable" },

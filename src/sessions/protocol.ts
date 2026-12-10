@@ -29,11 +29,13 @@ export const RpcFrame = Schema.StructWithRest(
     params: Schema.optional(ObjectFrame),
     result: Schema.optional(Result),
     error: Schema.optional(
-      Schema.Struct({ code: Schema.String, message: Schema.String }),
+      Schema.NullOr(
+        Schema.Struct({ code: Schema.String, message: Schema.String }),
+      ),
     ),
     type: Schema.optional(Schema.String),
     question_id: Schema.optional(Schema.String),
-    request_id: Schema.optional(Schema.String),
+    request_id: Schema.optional(Schema.Union([Schema.String, Schema.Number])),
   }),
   [ObjectFrame],
 );

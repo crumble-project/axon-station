@@ -3,9 +3,10 @@ import { Database } from "bun:sqlite";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Effect } from "effect";
+import { Effect, Schema } from "effect";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import { createApp } from "../app";
+import type { SocketData } from "../app";
 import { StationRegistry } from "../registry";
 import type { ClosableWorkspaces } from "../workspaces/workspace";
 import { Configuration } from "./config";
@@ -79,6 +80,43 @@ async function fixture(
     },
   };
 }
+
+test("upgrades the original HTTP request before rejecting an unavailable session", async () => {
+  const f = await fixture();
+  const server = Bun.serve<SocketData>({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: (request, server) => f.app.fetch(request, server),
+    websocket: f.app.websocket,
+  });
+  let socket: WebSocket | undefined;
+  try {
+    await f.request("/v1/workspaces/socket", "cli", "PUT", {});
+    const url = new URL("/v1/workspaces/socket/session/rpc", server.url);
+    url.protocol = "ws:";
+    socket = Schema.decodeUnknownSync(Schema.instanceOf(WebSocket))(
+      Reflect.construct(WebSocket, [
+        url,
+        { headers: { authorization: "Bearer cli-test-bearer-123" } },
+      ]),
+    );
+    const peer = socket;
+    const closed = await new Promise<CloseEvent>((resolve, reject) => {
+      peer.addEventListener("close", resolve, { once: true });
+      peer.addEventListener(
+        "error",
+        () => reject(new Error("HTTP WebSocket upgrade failed")),
+        { once: true },
+      );
+    });
+    expect(closed.code).toBe(1008);
+    expect(closed.reason).toBe("recovery_required");
+  } finally {
+    socket?.close();
+    await f.close();
+    await server.stop(true);
+  }
+});
 
 async function desktopJobFixture() {
   const f = await fixture(true, undefined, {

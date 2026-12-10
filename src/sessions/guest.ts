@@ -1,5 +1,5 @@
 import { Effect, Schema } from "effect";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 const CommandResult = Schema.Struct({
   code: Schema.Number,
   data: Schema.optional(Schema.String),
@@ -37,7 +37,7 @@ try:
  with open(p['control']+'/lock','a') as lock:
   fcntl.flock(lock,fcntl.LOCK_EX)
   if open(p['control']+'/generation').read()!=p['generation']: raise RuntimeError('stale writer generation')
-  open(p['cgroup']+'/cgroup.procs','w').write(str(os.getpid()))
+  if p.get('cgroup'): open(p['cgroup']+'/cgroup.procs','w').write(str(os.getpid()))
  child=subprocess.Popen(p['argv'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,start_new_session=True,env={'PATH':'/usr/local/bin:/usr/bin:/bin','HOME':'/root','LANG':'C.UTF-8'})
  def kill():
   try: os.killpg(child.pid,signal.SIGKILL)
@@ -63,7 +63,7 @@ p=json.loads(sys.argv[1])
 with open(p['control']+'/lock','a') as lock:
  fcntl.flock(lock,fcntl.LOCK_EX)
  if open(p['control']+'/generation').read()!=p['generation']: raise RuntimeError('stale writer generation')
- open(p['cgroup']+'/cgroup.procs','w').write(str(os.getpid()))
+ if p.get('cgroup'): open(p['cgroup']+'/cgroup.procs','w').write(str(os.getpid()))
 if p.get('mapping'):
  repo=p['mapping']['repo']; backing=p['mapping']['backing']
  if os.path.lexists(repo):
@@ -81,7 +81,10 @@ export class WorkspaceSessionGuest implements SessionGuest {
   private generations = new Map<string, string>();
   private readonly control: string;
   constructor(
-    private readonly workspaces: Pick<Workspaces, "openStream">,
+    private readonly workspaces: Pick<
+      Workspaces,
+      "openStream" | "fenceSessionWriters"
+    >,
     private readonly cgroup = "/sys/fs/cgroup/station-session",
     private readonly timeoutMs = 120_000,
     private readonly maxOutput = 720 * 1024 * 1024,
@@ -100,7 +103,11 @@ export class WorkspaceSessionGuest implements SessionGuest {
         "Fence the guest workspace before executing session work",
       );
     }
-    return { generation, cgroup: this.cgroup, control: this.control };
+    return {
+      generation,
+      cgroup: this.workspaces.fenceSessionWriters ? undefined : this.cgroup,
+      control: this.control,
+    };
   }
   private open(workspace: string, script: string, args: Array<string>) {
     return Effect.runPromise(
@@ -231,15 +238,27 @@ export class WorkspaceSessionGuest implements SessionGuest {
   }
   async stopRpc(workspace: string): Promise<void> {
     this.generations.delete(workspace);
-    const stream = await this.open(workspace, FENCE_SCRIPT, [
-      this.cgroup,
-      this.control,
-    ]);
-    const acknowledgement = (await this.collect(stream, 1024)).trim();
-    if (!/^fenced:[a-f0-9]{32}$/.test(acknowledgement)) {
-      throw new Error("Guest writer fencing failed");
+    if (this.workspaces.fenceSessionWriters) {
+      const generation = randomUUID().replaceAll("-", "");
+      await Effect.runPromise(
+        this.workspaces.fenceSessionWriters(
+          workspace,
+          this.control,
+          generation,
+        ),
+      );
+      this.generations.set(workspace, generation);
+    } else {
+      const stream = await this.open(workspace, FENCE_SCRIPT, [
+        this.cgroup,
+        this.control,
+      ]);
+      const acknowledgement = (await this.collect(stream, 1024)).trim();
+      if (!/^fenced:[a-f0-9]{32}$/.test(acknowledgement)) {
+        throw new Error("Guest writer fencing failed");
+      }
+      this.generations.set(workspace, acknowledgement.slice(7));
     }
-    this.generations.set(workspace, acknowledgement.slice(7));
     const old = this.streams.get(workspace);
     this.streams.delete(workspace);
     await old?.close();

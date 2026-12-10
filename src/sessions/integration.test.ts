@@ -15,6 +15,7 @@ import { SessionModelRelay } from "./relay";
 import { sessionHttp, sessionSocket } from "./http";
 import { FileSessionStore } from "./store";
 import type { SessionRecord } from "./index";
+import { WorkspaceStopFailed } from "../workspaces/workspace-errors";
 
 const route = {
   endpoint: "https://soma.example/v1",
@@ -252,6 +253,36 @@ describe("bounded parent router adapters", () => {
 });
 
 describe("workspace lifecycle integration", () => {
+  test("revokes launch permission when a provider cannot verify previous writer termination", async () => {
+    let failing = false;
+    const guest = new WorkspaceSessionGuest({
+      fenceSessionWriters: () =>
+        failing
+          ? Effect.fail(
+              new WorkspaceStopFailed({
+                message: "Termination unverified",
+                cause: new Error("Provider stop failed"),
+              }),
+            )
+          : Effect.void,
+      openStream: () => {
+        throw new Error("Unsafe guest execution");
+      },
+    });
+    await guest.stopRpc("w");
+    failing = true;
+    await expect(guest.stopRpc("w")).rejects.toThrow("Termination unverified");
+    await expect(guest.run("w", ["true"], "")).rejects.toThrow(
+      "Fence the guest workspace",
+    );
+    await expect(
+      guest.spawnRpc("w", {
+        argv: ["axon", "rpc"],
+        cwd: "/workspace",
+        env: {},
+      }),
+    ).rejects.toThrow("Fence the guest workspace");
+  });
   test("keeps a live workspace relay valid after a conflicting start", async () => {
     const root = await mkdtemp(join(import.meta.dir, ".integration-"));
     let held = false,

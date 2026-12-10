@@ -25,6 +25,13 @@ export interface Workspaces {
     command: string,
     args: ReadonlyArray<string>,
   ): Effect.Effect<DesktopStream, WorkspaceStartError | WorkspaceStreamFailed>;
+  readonly fenceSessionWriters?:
+    | ((
+        workspaceId: string,
+        control: string,
+        generation: string,
+      ) => Effect.Effect<void, WorkspaceStartError | WorkspaceStopFailed>)
+    | undefined;
   restart(agentId: string): Effect.Effect<void, WorkspaceStopFailed>;
   remove(agentId: string): Effect.Effect<void, WorkspaceRemoveFailed>;
   openDesktop(

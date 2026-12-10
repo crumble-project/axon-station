@@ -401,7 +401,7 @@ describe("detached remote lifecycle", () => {
   test("rejects RPC methods outside the session interaction contract", async () => {
     const s = system();
     await s.sessions.start("w", "request", s.bundle, "route");
-    const frames: Array<{ error?: { code: string } | undefined }> = [];
+    const frames: Array<{ error?: { code: string } | null | undefined }> = [];
     const attachment = s.sessions.attach(
       "w",
       (frame) => {

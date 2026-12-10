@@ -84,6 +84,21 @@ test("keeps egress disabled when no operator endpoint is supplied", () => {
   expect(config.host).toBe("127.0.0.1");
   expect(config.models).toEqual({});
 });
+test("defaults model routes to the Soma v2 stream endpoint", () => {
+  const config = configuration({
+    ...env,
+    STATION_MODEL_ROUTES: JSON.stringify({
+      session: {
+        owner: "cli",
+        endpoint: "https://model.test",
+        bearer: "test",
+        models: ["local/m"],
+        model: "local/m",
+      },
+    }),
+  });
+  expect(config.models["session"]?.paths).toEqual(["/v1/stream"]);
+});
 test("rejects a default model outside the approved model set", () => {
   expect(() =>
     configuration({

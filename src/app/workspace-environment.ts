@@ -15,6 +15,9 @@ export function workspaceEnvironment(
 ): ClosableWorkspaces {
   return {
     desktop: base.desktop,
+    ...(base.fenceSessionWriters && {
+      fenceSessionWriters: base.fenceSessionWriters.bind(base),
+    }),
     env(id, shellEnv) {
       const target = base.env(id);
       const exec: ExecutionEnv["exec"] = (...args) =>

@@ -89,6 +89,7 @@ export type GuestOps = {
 
 export interface WorkspaceMachines {
   readonly kind: string;
+  readonly fenceSessionWriters?: Workspaces["fenceSessionWriters"];
   readonly proxyEnv?: Record<string, string> | undefined;
   boot(
     agentId: string,
@@ -592,6 +593,7 @@ export class MachineWorkspaces implements Workspaces {
     ((agentId: string) => Promise<GuestSetup>) | undefined;
   private readonly baseImage: (() => string | null) | undefined;
   private closed = false;
+  readonly fenceSessionWriters?: Workspaces["fenceSessionWriters"];
 
   constructor(
     private readonly machines: WorkspaceMachines,
@@ -603,6 +605,16 @@ export class MachineWorkspaces implements Workspaces {
     this.wantsDesktop = options.wantsDesktop ?? (() => false);
     this.guest = options.guest;
     this.baseImage = options.baseImage;
+    const fence = machines.fenceSessionWriters;
+    if (fence) {
+      this.fenceSessionWriters = (id, control, generation) =>
+        this.workspace(id)
+          .ensureStarted()
+          .pipe(
+            Effect.andThen(() => fence.call(machines, id, control, generation)),
+            Effect.asVoid,
+          );
+    }
   }
 
   get proxyEnv() {

@@ -29,7 +29,7 @@ const Model = z
           .refine((p) => !p.includes("..")),
       )
       .min(1)
-      .default(["/responses"]),
+      .default(["/v1/stream"]),
   })
   .strict()
   .refine((route) => route.models.includes(route.model));

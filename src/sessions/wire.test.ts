@@ -35,6 +35,22 @@ test("decodes multibyte UTF-8 split across chunks and preserves Axon objects", a
     { id: 1, result: {} },
   ]);
 });
+test("preserves numeric Axon request IDs in notifications", async () => {
+  const frame = { type: "request_accepted", request_id: 3 };
+  const { rpc } = stream([Buffer.from(JSON.stringify(frame) + "\n")]);
+  expect(await collect(rpc.frames)).toEqual([frame]);
+});
+test("preserves null errors in completed Axon operations", async () => {
+  const frame = {
+    type: "operation_finished",
+    operation_id: "op1",
+    outcome: "completed",
+    error: null,
+    undelivered_request_ids: [],
+  };
+  const { rpc } = stream([Buffer.from(JSON.stringify(frame) + "\n")]);
+  expect(await collect(rpc.frames)).toEqual([frame]);
+});
 test("refuses an incomplete output frame rather than treating truncated data as a reply", async () => {
   const { rpc } = stream([new TextEncoder().encode('{"id":1}')]);
   await expect(collect(rpc.frames)).rejects.toThrow("Incomplete");

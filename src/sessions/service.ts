@@ -13,7 +13,10 @@ import { sessionHttp, sessionSocket } from "./http";
 import type { SessionSocket } from "./http";
 
 export interface SessionServiceOptions {
-  workspaces: Pick<Workspaces, "openStream" | "keepAwake" | "sync">;
+  workspaces: Pick<
+    Workspaces,
+    "openStream" | "keepAwake" | "sync" | "fenceSessionWriters"
+  >;
   store: SessionStore & { list(): Promise<Array<SessionRecord>> };
   relayOrigin: string;
   resolveRoute(routeId: string): Promise<SessionModelUpstream>;
