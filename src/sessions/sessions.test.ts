@@ -351,6 +351,27 @@ function system() {
 const hello = { id: 1, method: "hello", params: { version: 1 } };
 
 describe("detached remote lifecycle", () => {
+  test("disposes an unused workspace without guest execution", async () => {
+    const s = system();
+    s.guest.stopRpc = async () => {
+      throw new Error("Unused workspace must not require guest fencing");
+    };
+    await s.sessions.disposeWorkspace("unused");
+    expect(await s.store.get()).toBeUndefined();
+  });
+
+  test("retains a saved session when fencing fails during disposal", async () => {
+    const s = system();
+    await s.sessions.start("w", "request", s.bundle, "route");
+    s.guest.stopRpc = async () => {
+      throw new Error("Fence failed");
+    };
+    await expect(s.sessions.disposeWorkspace("w")).rejects.toThrow(
+      "Fence failed",
+    );
+    expect((await s.store.get())?.phase).toBe("ready");
+    s.processes[0]!.end();
+  });
   test("backs checkout paths outside the persistent mount with a guest mapping", async () => {
     const s = system();
     const sessions = new RemoteSessions(

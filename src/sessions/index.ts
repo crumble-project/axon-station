@@ -518,10 +518,14 @@ export class RemoteSessions {
   }
   async disposeWorkspace(workspace: string): Promise<void> {
     return this.exclusive(workspace, async () => {
-      this.drivers.get(workspace)?.stop();
+      const record = await this.store.get(workspace);
+      const driver = this.drivers.get(workspace);
+      if (!record && !driver) {
+        return;
+      }
+      driver?.stop();
       this.drivers.delete(workspace);
       await this.guest.stopRpc(workspace);
-      const record = await this.store.get(workspace);
       if (record && record.phase !== "starting") {
         await this.store.put({ ...record, phase: "interrupted" });
       }
