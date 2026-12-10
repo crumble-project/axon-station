@@ -1,100 +1,98 @@
 # Axon Station: proposed boundary
 
-**Decision for approval:** Crumble decides *whose work this is and what it means in chat*. Station runs it. Move the coding job, desktop job and machine lifecycles together; leave owner identity, bot policy and secret resolution together in Crumble. No shared database, filesystem API into either host, or public Station URL.
+Station is a separate TypeScript service that starts the Axon binary.
 
-## Ownership
+**Station runs the machine and the work. The caller owns the reason for running it.** Crumble assigns coding jobs and desktop jobs to a persistent workspace. The owner's Axon CLI moves a checkout and an interactive session to a separate Station workspace. Either can run without the other. They share machine provisioning, not a chat protocol.
 
-| Crumble (Pi for chat) | Station (TypeScript host for Axon) |
+## Who owns what
+
+- **Station** owns workspace IDs, files and notes, checkpoints, idle holds, bot desktops and Axon processes. It persists job history, open questions, usage and results. Coding jobs can overlap; desktop jobs queue for the workspace's one keyboard.
+- **Crumble** owns bots, bot chats, reporters, automations, the library, standing instructions, skills, memory and grants. It maps each bot to a stable workspace and each named job to a job ID and chat card. Chat runs on Pi. Station sees neither bot IDs nor chat records beyond the context Crumble chooses to send.
+- **The CLI**, through glia, owns the local Git checkout, worktree names, session selection and bringing work home. A *remote session* is an interactive Axon conversation that outlives the laptop connection. It is not a Crumble job: it needs no reporter, job card or event consumer.
+
+## The CLI remote
+
+**Recommendation: put Station behind glia as an alternative to its Railway sandbox backend.** Axon's Run on menu already starts `glia start`, parses its ready line, then speaks Axon RPC over `glia rpc TASK`. Glia handles dirty-tree snapshots, session archives, local branch conflicts and verified downloads. Calling glia *from Station* would put those operations on the wrong computer. Making Axon call Station directly would implement them a second time.
+
+Keep these promises when glia targets Station:
+
+| Action | Result |
 | --- | --- |
-| Owner, bot, bot chat, reporter, automation and schedule; authorizes every owner action | Opaque workspace ID: persistent files including workspace notes, machine, image, checkpoint, idle holds and bot desktop |
-| Maps account + bot to one stable workspace ID; maps bot + kind + job name to job ID, chat card, originating submission and reporter | Opaque job ID: kind, workspace ID, pending work, Axon conversation, status, question, usage, history and undelivered results |
-| Standing instructions, memory, skills, library, enabled MCP servers, model choices, credentials, GitHub identities, logins and password manager | Executes with the supplied context; owns computer use, taking control and protections around filled passwords |
+| Remote sandbox | The next prompt starts the move. Glia sends the checkout, including uncommitted and non-ignored untracked work, and the selected saved session if any. Preserve the session's working path inside the guest. Send the prompt once connected. |
+| New remote worktree | Start at HEAD or an available branch tip, with a fresh session and no dirty files. Reserve the name locally without creating a local worktree yet. |
+| Attach / Detach | Attach to the same remote Axon, not a new job. Detach drops the client, not the process. Preserve glia's fetch on remote-worktree detach. On reconnect, synchronize history and outstanding interaction before accepting input. |
+| Come home / Bring home | Wait for the turn to finish. Glia verifies and applies the returned Git and session data to the original checkout or the reserved worktree. Only then release the remote. On divergence, failed transfer or failed apply, keep the remote and local work intact. |
 
-Station need not recognize a bot ID. It **must** recognize a workspace as a durable identity shared by chat, scripts and jobs, not a fresh machine per prompt. Coding jobs may overlap; desktop jobs share one keyboard and queue per workspace. Job IDs survive individual assignments. Names, cards, and even the fact that a question has a reporter do not belong in Station.
+**Separate approval for CLI work:** add Station URL and credentials and a Station transport in **glia** for start, bundle upload/download, RPC attach and release. Keep its local task index and existing Railway path. Station must hold the remote RPC process independently of each attaching socket; simply piping the socket to `axon rpc` would let disconnect close its input. After a restart, reopen saved conversation state, showing interruption rather than repeating an uncertain operation. No new Axon wire protocol or Run on command is required. In **Axon**, qualify glia-only features such as Rescue hand-off and port preview by availability (not part of this remote), update docs and test the existing menu and unattended `remote_worktree` tool against this backend. Keep the `remoteWorktrees` opt-in and `AXON_REMOTE` guard against nested launches.
 
-## Private HTTP contract
+**If the owner means remote tools only:** leave the model, session log and tool loop on the laptop. Connect Axon's `internal/guest` command bridge to `axon guest` in W via an authenticated stream instead. A disconnect fails an in-flight call with unknown outcome. There is no detached agent to attach to; omit remote-session RPC and session transfer. Checkout import/export is still useful if work must come home. Do not build both readings now.
 
-`W` and `J` below are IDs minted by Crumble, never machine names, paths or proof of access. `W` abbreviates `/v1/workspaces/:workspace`, `J` abbreviates `/v1/jobs/:job`. These are proposed internal routes, not changes to the UI API.
+## HTTP contract
 
-**On Station, called by Crumble:**
+Proposed paths below use `W = /v1/workspaces/:id`, `J = /v1/jobs/:id`. IDs are opaque and are not authorization. Crumble and glia authenticate separately. Bind every resource to its creating caller; a CLI token cannot read a bot workspace, job, event stream or credential route.
 
-- `PUT W` — register desired desktop capability and admin size/image settings without booting; apply changes at a safe restart.
-- `GET W` — inspect running, desktop running/available, control and outdated status without booting.
-- `POST W/restart` — stop the machine, retaining files; next use boots it.
-- `DELETE W` — stop jobs, revoke access and remove machine, disk and associated Station records; retry until confirmed on bot deletion.
-- `POST W/exec` — run in guest with cwd, env overlay and deadline; stream bounded output, skipped-byte counts and final exit or error.
-- `POST W/files` — typed guest file operations for Pi: text/binary reads (including ranges), write, edit, append, metadata, canonical path and directory operations; return typed errors, not shell-escaped file data.
-- `PUT W/desktop/control` — take or hand back control; Station gates both owner input and job actions and notifies Crumble.
-- `GET W/desktop/view?passive=…` — private WebSocket upgrade carrying filtered RFB; active opens/holds the desktop, passive neither boots nor holds it.
-- `GET W/desktop/screenshot` — safe capture of an already running desktop for chat, or refusal.
-- `PUT J` — start once with workspace, kind, task and launch context; acknowledge after durable acceptance.
-- `POST J/messages` — assign follow-up work to the same job; include expected assignment to avoid racing a stop or answer.
-- `POST J/answers` — answer this outstanding question ID; first answer wins, stale answer conflicts.
-- `POST J/stop` — cancel queued/running work and dismiss its question; fence late callbacks from that assignment.
-- `GET J` — authoritative status, open question and usage; `GET J/history?before=…` pages redacted task, tool step and reply records.
-- `GET /v1/events?after=…` — one ordered, replayable SSE feed for Crumble, not a live Axon token stream.
+- `PUT W` — register/update desired machine settings without booting; Crumble may supply proxy setup, glia may request a CLI workspace.
+- `GET W` — inspect machine, desktop and control state without waking it.
+- `POST W/restart` — stop the machine, retaining files for next use.
+- `DELETE W` — stop work and remove its state and disk; safe to retry after bot deletion or a confirmed return home.
+- `POST W/exec` — run in guest with cwd, env overlay and deadline; stream bounded output and exit status.
+- `POST W/files` — Pi file operations in guest: binary/ranged and text reads, write, append, edit, metadata, canonical paths and directories.
+- `PUT W/desktop/control` — take control or hand it back; Station enforces the change on existing connections too.
+- `GET W/desktop/view` — private WebSocket carrying filtered RFB; passive viewing neither boots nor holds the desktop.
+- `GET W/desktop/screenshot` — capture an already running desktop for chat, or refuse if unsafe.
+- `PUT W/session` — import the verified checkout/session bundle inside the guest, select the CLI user's model route and start Axon once.
+- `GET W/session/rpc` — authenticated WebSocket upgrade carrying existing Axon RPC frames; one controlling attachment.
+- `GET W/session/export` — fetch a consistent Git and session snapshot for detach or return; never deletes the remote.
+- `PUT J` — durably accept workspace ID, kind, task, context and model access; identical retry returns the same job.
+- `POST J/messages` — send a follow-up assignment and its current context.
+- `POST J/answers` — answer this open question with current context; first answer wins.
+- `POST J/stop` — stop queued or running work and dismiss its question.
+- `GET J` — return status, question and cumulative usage; `GET J/history` pages redacted steps and replies.
+- `GET /v1/events?after=CURSOR` — replay ordered job and desktop-control events for Crumble, then follow live over SSE.
 
-**On Crumble, called by the Station host only** (private listener, fixed base URL; `C` abbreviates `/station`):
+### Commands, questions and reports
 
-- `GET C/workspaces/:W/setup` — current public CA, placeholder env, Git identity/config and signing-helper configuration; no credential values.
-- `GET C/workspaces/:W/egress` — authenticated HTTP upgrade to a byte stream for one guest proxy connection, bound to W by Station, not the guest.
-- `POST C/jobs/:J/context` — refresh prompt sections, permitted tool declarations and inference access for a turn or resumed job.
-- `POST C/jobs/:J/tools/:tool` — invoke only that job's declared Crumble tools (skills, library, permitted MCP tools); check current grants on use.
-- `C/jobs/:J/soma/v1/*` — serve Axon's existing Soma inference protocol with short-lived job-scoped authorization; stream, abort, metadata and blobs, not arbitrary provider URLs.
-- `POST C/jobs/:J/login-field` — authorize one live desktop fill and resolve one named field for the verified host; record use.
+Pi and automation scripts use the same W as jobs. A shell alone loses ranged file reads, safe library copies, cancellation and script output. Keep the `ExecutionEnv` adapter and schedule/run history in Crumble; Station holds the machine during use and schedules persistence after mutations. Cancel on timeout or disconnect. Never substitute a host shell or blindly retry a command. If Station is down, ordinary chat continues without optional workspace notes; machine tools and script runs fail visibly.
 
-### Remote commands and availability
+Crumble reserves the job mapping before starting it. Station commits each state change with its replayable event: status, question with ID/options, report, failure or cumulative usage by model. Include job and assignment IDs. Crumble updates the card and usage or records pending chat delivery before advancing its cursor. Route a question to the originating reporter first and keep it answerable by the owner. Submit a report to Pi once per delivery ID; settle the delegation after its report turns finish.
 
-Adapt Pi's `ExecutionEnv` **in Crumble**, not Pi's entire session or guest RPC on the wire. Shell alone looks smaller but loses binary/ranged reads, safe library copies, cancellation and automation output. Keep script scheduling, event-file naming, timeout and run history in Crumble. Station holds the machine for each operation, applies the workspace environment and schedules persistence after mutations, including shell commands. A completed Railway write does not mean a checkpoint already finished. Restrict paths/commands to the guest, not just to a host directory named after W. The library's copy operation must still check canonical paths and symlinks.
+After a Crumble restart, retry uncertain submissions by request ID and replay from the saved cursor. After a Station restart, restore accepted work, questions, stop markers and the Axon conversation. Reject stale answers and late results from stopped assignments. Report an interrupted shell or browser action rather than replaying it. No broker or webhook is needed.
 
-Bound calls and cancel execution on abort/disconnect; report ambiguous command outcomes rather than rerunning commands. A broken Station connection must never select a local shell. Pi chat, history and non-machine tools still work; show a workspace-unavailable tool error, skip optional workspace notes without booting or blocking chat startup, and fail the script run visibly. Job creation is unavailable, not silently queued for later execution. For an ambiguous *accepted* start, reconcile by ID.
+## What can cross back to Crumble
 
-### Credentials and signing
+**A CLI session makes zero calls to Crumble.** Its model must be reachable from Station while the laptop is asleep. Select an operator-approved Soma endpoint and a separately revocable model credential for that session; never upload the laptop's provider store. Glia's Railway private service reference and a laptop loopback URL are not portable addresses. For Crumble jobs the same model setting points to a privately served version of Crumble's Soma bridge, restricted to the job and selected model. Keep access secrets out of Git bundles, exported sessions and tool environments; use a host-side model relay if the Axon process runs inside the guest.
 
-Today `credentialInterception` combines per-bot TLS interception and a synthetic signing host. The proxy trusts inspected TLS SNI/HTTP Host, not the CONNECT destination name. It substitutes placeholders in matching request headers (including Basic auth), chooses GitHub tokens using the repository target, scrubs known literal values from responses and records use. The helper posts bytes to `signing.crumble.internal`; the machine account key never enters the workspace. Railway's explicit proxy is not a network-wide egress firewall.
+Crumble pushes standing instructions, memory, skill descriptions, selected model and bounded chat background with the start, follow-up or answer. Station applies the snapshot between operations, adds workspace notes, and reuses it on recovery. Changes take effect on the next message, not halfway through a turn. This removes the context callback.
 
-| Option | Cost |
-| --- | --- |
-| Move grants, CA keys, GitHub minting, signing and password-manager access to Station | One local proxy path, but either move owner-facing identity management too or synchronize two secret stores and their revocations. |
-| Station intercepts; Crumble resolves a matching credential and signs on demand | Ordinary traffic need not traverse Crumble. Station needs a TLS authority, live grant updates, plaintext tokens, redaction and use reporting; policy for one request spans both services. |
-| **Relay the existing proxy connection to Crumble** | One extra hop for all proxied bytes and dependence on Crumble for that traffic, but no secret-resolution API, CA migration or duplicated policy. |
+There are **two protocol endpoints and two private operations**, only when configured. Bind them to the caller's approved origins and workspace/job; never follow an arbitrary URL from a prompt or checkout.
 
-**Recommend the relay.** Station owns the machine's loopback listener, fixed-port rebinding, Railway tunnel and guest setup. It carries the original CONNECT and subsequent bytes to the existing proxy in Crumble; preserve order, half-close and backpressure. Crumble binds the stream to the bot via W, handles DNS/public-address checks, terminates intercepted TLS, substitutes, signs and audits locally. Only the public CA, helper and placeholders reach the guest. Refresh the env for new commands when grants change. Keep grants and host decisions live inside Crumble; if the tunnel or lookup fails, close/refuse, never fall back to unfiltered forwarding. This is a deliberate exception to moving all of `workspaces/`: keep the upstream-facing proxy beside the keys. Reconsider only if measured proxy load warrants splitting it.
+- **MCP (`/station/jobs/:id/mcp`):** expose permitted skill and library operations, plus opted-in external MCP tools for coding jobs only. Axon host sessions already take a URL and bearer via `set_mcp_servers`. Crumble filters the list and rechecks grants on every call; upstream tokens stay there. This replaces the custom tool dispatcher on the wire, not Crumble's authorization. No chat delegation or login values through MCP.
+- **Soma (configured `/v1` base):** speak Axon's existing inference protocol. Crumble jobs use its bridge or approved Soma route; CLI sessions use the owner's route. Failure pauses or fails inference, never switches accounts.
+- **`GET /station/workspaces/:id/egress` (upgrade):** Crumble pushes public CA, placeholder env and Git/signing helper config with `PUT W` and updates it when grants change. No setup callback. Station binds the guest proxy connection to W and relays it over an authenticated HTTP upgrade to Crumble. Without this option a CLI machine has normal guest networking and no Crumble placeholders, signing identity or proxy.
+- **`POST /station/jobs/:id/login-field` (desktop jobs only):** Station verifies the live HTTPS page, browser target and field. Crumble checks the active job, grant and host and resolves one field at time of use. Station rechecks the target before typing. Never return the value to the model. A one-time code or password cannot safely be a prompt snapshot or an MCP result.
 
-### Desktop viewer and login fill
+**Why keep the egress stream?** Moving interception and secrets to Station would move owner identity management or duplicate the grant store. Letting Station intercept and fetch tokens on demand would put live tokens, a TLS authority and audit duties on both sides. Relaying costs one network hop and depends on Crumble for proxied traffic. In return, Crumble keeps the existing host checks, substitution, GitHub token selection, response scrubbing, signing keys and use records together. Station owns the guest listener and provider tunnel. Fail closed for a configured proxy; this is not a blanket egress firewall.
 
-Keep the current web URL, owner authorization, expiring single-use viewer ticket and UI events in Crumble. Proxy the authorized viewer to Station rather than exposing Station to browsers or copying RFB control logic into Crumble. Station is authoritative even for an already-open socket: reject owner input unless in owner control, pause computer use while taken, keep the desktop awake, release on hand-back. On reconnect read actual control state; never infer permission from a cached UI button.
+**Why proxy the viewer?** Direct browser access would give Station another public sign-in surface. Keep owner authorization and single-use viewer tickets in Crumble. Station gates owner input, pauses computer use on takeover, and owns encrypted password redaction records and browser-instance marks. Persist protection before typing and check it on subsequent model screenshots and history, even after restart.
 
-A **login is not a credential**: its field must enter the page. Sending the whole login at job start widens exposure and breaks one-time codes. Station checks the live HTTPS page, browser target/tab and field reference, asks Crumble for just that field, and rechecks the target before typing. Crumble maps J to bot, checks desktop kind, active assignment, login grant and allowed host, and resolves locally. Neither service logs the field or returns it to Axon. Keep the existing encrypted password redaction records and browser-instance marks with the desktop in Station (its own encryption key); persist before typing. Apply across conversations, history and chat screenshots, including after restart. If protection state or target cannot be verified, refuse. The owner viewer is distinct from a screenshot sent to the model.
+## Access and deployment
 
-### Job context, model access and delivery
+Start with the existing Compose host: a private Station service, pinned Axon binary, its own state volume and machine credentials. Move KVM device/group or Railway credentials with the machines. Neither service requires the other to start. Publish Station **only on host loopback** for an SSH local forward from the owner's laptop. Use a restricted forwarding key and a revocable laptop bearer in local protected storage. Keep separate service credentials for Crumble requests and optional private callbacks. No guest receives a Station bearer. If the owner already uses a private VPN, private HTTPS there can replace SSH; don't expose plain HTTP on the internet.
 
-Crumble checks bot capabilities and reserves the job mapping **before** calling Station. Capture the selected model (desktop override if set), task and bounded recent chat excerpt separately: background is not a new instruction. Refresh standing instructions, memory, skill descriptions and clock at turn boundaries, not mid-operation. Station adds kind-specific instructions and workspace notes. Skill documents/references and library items stay in Crumble and are loaded on demand. Crumble checks current opt-ins and serves authorized MCP tools for coding only; desktop gets computer use and login summaries, not MCP. Prefer a scoped tool callback over sending the bot profile, MCP bearer tokens or the chat's own delegation tools. For a library copy, bytes go to W via the same file interface.
+Commit `883edd34` uses Authentik for **Crumble accounts** (native sign-in exchanges a one-use code) and Soma device sign-in for **model access**. Neither token is a Station credential. Requiring Crumble sign-in breaks standalone use; running another OIDC application is unnecessary for one laptop on a private link. Revisit Station-specific auth if the owner requires public ingress.
 
-Inference is a separate crossing: `axon-agent-runtime.ts` uses Soma directly or a **loopback** `local-soma-bridge.ts` backed by Crumble's account models. A loopback URL is unusable from the other container. Serve that protocol privately from Crumble for both cases instead of copying provider sign-ins to Station; restrict upstream, model and options to J. Private service and inference tokens never enter guest env, Axon prompts or event payloads. A Crumble outage can therefore interrupt inference as well as product-tool calls; independence here would require another credential owner.
+## Move order
 
-Station commits state changes and event records together in its local store. Events carry a monotonic cursor, W, J where applicable, assignment ID and typed payload: status, question with ID/options, report or failure, cumulative usage by model, and desktop control. Persist mutation request IDs: identical retry returns the prior result; reuse with different input conflicts. No broker or webhooks. One consumer can keep its journal through migration; do not prune unconsumed results.
+1. Keep Pi chat and automations on their current workspace. Jobs can stay off. Preserve existing job panels and workspace IDs.
+2. Move the machine parts of `workspaces/` (~4.4k lines) and `bot-desktop/` (~4.3k), their images and provider helpers. Extract job execution from `jobs/` (~1.6k) and `axon/` (~12k including chat and tests), not the chat runtime. Keep identity, upstream proxy/signing, model bridge and job presentation in Crumble. Build the HTTP adapters, durable results/cursor, glia transport and remote session lifecycle on disposable disks.
+3. Prove a CLI move, detach, reattach and conflict-safe return **with Crumble stopped**. On both providers prove Pi, a script and Axon's guest tools see each other's files, not host files. The reference guest bridge defaults to local `axon guest` without an explicit relay. Test proxy/signing, takeover, password protection across restart, report replay and chat during a Station outage.
+4. **Transfer production workspaces last.** Drain calls per workspace, close viewers, checkpoint and stop the old writer. Import the existing disk/checkpoint binding and re-encrypted fill records, not Crumble's full data volume. Verify known files before routing Pi, scripts, desktops and jobs together. On failure return the latest verified state to the old adapter with Station stopped. Never start a blank replacement or run two writers.
 
-Crumble records each event and advances its cursor atomically with the card/usage update or pending chat delivery. A start creates one card; attach subsequent status and link the panel to J/history. Project usage totals, don't add duplicate deltas. A question creates a need in chat and the panel and goes to the originating reporter first, without excluding the owner. Station arbitrates the race. Submit a report back through Pi with job origin and a stable delivery ID; resume pending deliveries after a crash, deduplicating on chat submission. Announce the bot's settled answer and release the delegation only after outstanding jobs and their report turns settle. A stop/failure closes its outstanding work with a reason, not a fabricated answer.
+## Decisions for the owner
 
-After Crumble restarts it retries unresolved job requests by ID and reconnects after its saved cursor. After Station restarts it reloads accepted work, questions, stop markers and Axon session IDs. Reopen the conversation, leave answered/stopped work fenced and pending questions waiting. Resume only from a known safe point. If an operation may already have changed the workspace and there is no trustworthy resume point, report interruption and let the bot send a follow-up; no exactly-once claim about shell or browser actions. Reuse history for display, not as a command queue.
+1. Whole remote session or remote tools only? Recommend the whole session behind glia, so closing the laptop does not stop work.
+2. How should the laptop reach Station? Recommend an SSH forward and separate bearer unless an existing private VPN is preferred.
+3. May Crumble stay on the proxied network and inference paths for its own jobs? Recommend yes to keep credential and provider authority together.
+4. Must pre-move jobs accept new messages? Recommend draining/stopping them and retaining read-only panels rather than importing half-finished work.
 
-## Repository split and deployment
-
-At `bot@abff35fb`, counts include colocated TypeScript tests. Move `apps/server/src/workspaces/` (~4.4k lines, less the upstream proxy), backend helper scripts and `apps/server/workspace-image/`; move machine-facing `bot-desktop/` (~4.3k), not its owner routes or dependencies on the bot store. Extract job execution from `jobs/` (~1.6k, mostly tests), `axon/axon-jobs.ts` and the job/session/guest/RPC portions of `axon/` (~12k total including chat and tests). Do **not** transplant `AxonAgentRuntime` wholesale. Keep `app/job-wiring.ts`, `bots/job-history.ts` presentation, product job kinds, grants, providers and the inference bridge on the Crumble side; replace their runtime calls. Keep backend lifecycle tests near the moved code.
-
-New work: two private HTTP adapters, Station's durable job/event store and desktop protection store, Crumble's ID mapping/cursor and chat delivery, and the workspace handoff. No new plugin framework. In Compose add one Station service by pinned image on a private network, restart policy, graceful stop, private state volume, no published ports. Build its Axon binary from a pinned Go checkout at image build time. Keep Crumble's loopback public port and existing volume. Use separate random bearer secrets per direction, injected by deployment, no owner cookies; validate mappings on callbacks. Keep the private callback listener and both APIs unreachable from guests and the public ingress. Use TLS if the link leaves the host. Move KVM device/group, machine images or Railway backend credentials to Station at cutover. Crumble must start without a healthy Station.
-
-## Move order and acceptance gates
-
-1. Coordinate with the Pi lead: restore chat against the existing local `Workspaces`; leave jobs off. Preserve old job history and workspace identity. Add the remote adapter behind the same Pi tools; never enable a second writer to a disk.
-2. Build Station jobs, desktop and remote commands on **disposable** workspaces. Wire callbacks, viewer and replay into Crumble. Explicitly connect Axon's guest tools to the selected machine: the reference runtime enables guest built-ins with `workspaces` but `guest-bridge.ts` defaults to local `axon guest` without a relay target. A keep-awake hook is not a transport. Verify Pi, script and Axon read one another's files; verify host files are inaccessible.
-3. Exercise both backends: cancel a streaming script, perform a credentialed request and signed commit, race two answers, take control during desktop work, restart after a fill and replay a report after disconnect. Disconnect Station during ordinary chat. Do not cut over on mock results alone.
-4. **Transfer production workspaces last.** Drain machine calls per W (hold new calls briefly; chat stays online), close viewers, sync and stop/checkpoint the old writer. Back up files and backend metadata. Import the old account-prefixed machine/volume or Railway checkpoint name and reconnect metadata as a private binding for W, plus re-encrypted fill records. Do not mount Crumble's entire data directory. Verify existing notes/files and desktop protection on the same workspace, then route all chat, automation and desktop operations to Station and enable jobs. If handoff fails, stop Station's writer and return the verified latest disk/checkpoint to the old adapter before routing back. Remove local machine code only after both backends pass. Never make a blank workspace look like a successful handoff.
-
-## Owner decisions requested
-
-- **Is Crumble on the proxied network and inference paths acceptable?** Recommend yes for the single co-deployment. This keeps credential and provider authority in one place; jobs need not operate through a Crumble outage.
-- **Must pre-move jobs accept new messages?** Recommend draining/stopping them, retaining read-only panels in Crumble and starting new Station jobs. Importing live sessions and half-delivered reports is a separate migration, not needed to preserve files.
-
-Evidence is a static trace at `abff35fb`, especially `workspace.ts`, `machine-workspaces.ts`, `script-runs.ts`, `files/library-tool.ts`, `credential-interception.ts`, `credential-proxy.ts`, `computer-use-login.ts`, `desktop-api.ts`, `axon-agent-runtime.ts`, `axon-jobs.ts`, `app/tenant.ts` and ADRs 0005/0010/0011. Neither a live disk handoff, the private streaming paths nor Axon guest execution on the two providers has been demonstrated here. Those are release gates, not assumptions for the owner to sign off on.
+Design evidence: static inspection of `bot@abff35fb`, auth change `883edd34`, Axon `906fa48` (`cmd/axon/interactive_remote.go`, `internal/rpc`, `internal/guest`, `docs/interface.md`) and glia `4e054f4` (`main.go`, `broker_rpc.go`, README). No live remote, model route or machine handoff was tested.
