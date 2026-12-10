@@ -2,9 +2,9 @@ import type { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 
-const Input = z.object({
-  owner: z.string(),
-  id: z.string(),
+export const Input = z.object({
+  owner: z.string().regex(/^[A-Za-z0-9._:-]{1,128}$/),
+  id: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/),
   base: z.string(),
   bundle: z.string(),
   model: z.string(),
@@ -13,7 +13,12 @@ const Input = z.object({
 const State = z.enum([
   "queued",
   "running",
-  "question",
+  "waiting",
+  "creating",
+  "launching",
+  "ready",
+  "finalizing",
+  "reconciling",
   "stopping",
   "completed",
   "failed",
@@ -30,24 +35,61 @@ const Record = z.object({
   sessionId: z.string().optional(),
   question: z
     .object({
-      id: z.string(),
-      text: z.string(),
-      options: z.array(z.string()).optional(),
+      question_id: z.string(),
+      operation_id: z.string(),
+      question: z.string(),
+      header: z.string(),
+      choices: z.array(
+        z.object({ label: z.string(), description: z.string() }),
+      ),
+      multi: z.boolean(),
     })
+    .passthrough()
     .optional(),
   answerIntent: z
-    .object({ questionId: z.string(), text: z.string() })
+    .object({ question_id: z.string(), selected: z.array(z.number()) })
     .optional(),
-  result: z.string().optional(),
+  result: z
+    .discriminatedUnion("kind", [
+      z.object({ kind: z.literal("no-change"), base: z.string() }),
+      z.object({
+        kind: z.literal("patch"),
+        base: z.string(),
+        patch: z.string(),
+        sha256: z.string(),
+      }),
+    ])
+    .optional(),
+  outcome: z.enum(["completed", "failed", "stopped"]).optional(),
   failure: z.string().optional(),
   summary: z.string().optional(),
 });
 export type StartInput = z.infer<typeof Input>;
 export type Status = z.infer<typeof State>;
 export type Job = z.infer<typeof Record>;
-export type PublicJob = Omit<Job, "input"> & { id: string };
-export function publicJob({ input, ...state }: Job): PublicJob {
-  return { id: input.id, ...state };
+export function publicJob(row: Job) {
+  const {
+    input,
+    sessionId,
+    status,
+    createdAt,
+    updatedAt,
+    question,
+    result,
+    summary,
+    failure,
+  } = row;
+  return {
+    id: input.id,
+    sessionId: sessionId ?? null,
+    status,
+    createdAt,
+    updatedAt,
+    question: question ?? null,
+    result: result ?? null,
+    summary: summary ?? null,
+    failure: failure ?? null,
+  };
 }
 export type LedgerEvent = {
   cursor: number;
@@ -152,7 +194,7 @@ export class Ledger {
         this.append(
           saved,
           terminal(saved.status) ? "terminal" : (eventType ?? "status"),
-          data ?? publicJob(saved),
+          data ?? { status: saved.status },
         );
         return saved;
       })

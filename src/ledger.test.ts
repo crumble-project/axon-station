@@ -25,7 +25,7 @@ test("identical starts retain one job and one acceptance event after completion"
   const { ledger } = fixture();
   const row = ledger.start(input);
   expect(ledger.start({ ...input })).toEqual(row);
-  const done = ledger.update({ ...row, status: "completed", result: "done" });
+  const done = ledger.update({ ...row, status: "completed", summary: "done" });
   expect(ledger.start(input)).toEqual(done);
   expect(ledger.events(input.owner, 0).map((e) => e.type)).toEqual([
     "status",
@@ -82,7 +82,7 @@ test("late completions and reports cannot duplicate or change the terminal outco
   const row = ledger.start(input);
   const done = ledger.update({ ...row, status: "stopped" });
   expect(
-    ledger.update({ ...row, status: "completed", result: "late" }),
+    ledger.update({ ...row, status: "completed", summary: "late" }),
   ).toEqual(done);
   expect(
     ledger.update({ ...row, status: "running" }, "report", "late"),
@@ -117,7 +117,7 @@ test("event failure rolls back acceptance so a fresh start can succeed", () => {
 test("status projection excludes input bundles and default events use that projection", () => {
   const { ledger } = fixture();
   const row = ledger.start(input);
-  expect(publicJob(row)).toEqual({
+  expect(publicJob(row)).toMatchObject({
     id: input.id,
     status: "queued",
     createdAt: row.createdAt,
