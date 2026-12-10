@@ -1,0 +1,35 @@
+{
+  "name": "axon-station",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "AGPL-3.0-only",
+  "packageManager": "bun@1.4.4",
+  "scripts": {
+    "dev": "bun --watch src/server.ts",
+    "start": "bun src/server.ts",
+    "typecheck": "tsc -p tsconfig.json",
+    "lint": "oxlint --deny-warnings && bun run lint:comments",
+    "lint:comments": "oxlint --config tools/comments.config.ts --disable-nested-config --deny-warnings src tools workspace-image",
+    "format": "bun fmt src tools workspace-image/guest.ts oxlint.config.ts",
+    "format:check": "bun fmt --check src tools workspace-image/guest.ts oxlint.config.ts",
+    "test": "bun test --parallel",
+    "check": "bun run lint && bun run format:check && bun run typecheck && bun run test"
+  },
+  "dependencies": {
+    "@earendil-works/chord": "1.4.0",
+    "@earendil-works/pi-durable": "1.4.0",
+    "@earendil-works/pi-env": "1.4.0",
+    "effect": "4.0.6",
+    "microsandbox": "0.7.8",
+    "railway": "3.16.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@cloudflare/oxlint-config": "0.1.0",
+    "@types/bun": "1.4.4",
+    "@types/node": "26.6.6",
+    "oxlint": "1.94.0",
+    "typescript": "7.0.2"
+  }
+}
