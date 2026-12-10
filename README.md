@@ -1,10 +1,34 @@
 # Axon Station
 
-Station runs isolated coding jobs. One Bun process owns one durable SQLite volume. Railway owns each sandbox; glia owns the Axon process. Crumble owns chat, bot workspaces, credentials, signing and optional PR publication. See [the HTTP contract](docs/crumble-integration.md). There is no shared desktop, remote CLI endpoint or alternate production provider.
+Axon Station is a small service that runs coding jobs in isolated Railway sandboxes. You send a prompt, a model name, and a Git bundle containing your repository at an exact base commit. You get a summary and a verified patch tied to that commit, or an explicit no-change result.
 
-## Run the five local gates
+Each job gets one [Axon](https://github.com/cheetahbyte/axon) coding worker, supervised by [glia](https://github.com/cheetahbyte/glia), a tool for remote sandboxes. Keeping the worker separate from Station lets it continue when Station restarts. Keeping publication separate means the worker doesn't need GitHub credentials or signing keys: you review the patch and decide how to publish it.
 
-These gates start real Station, glia and Axon processes. Only the Railway CLI and model endpoint are local stand-ins; the terminal-consumer test also uses a small SQLite receiver instead of Crumble. No cloud account is needed. Use Bun 1.4.4, Git, Python 3, Go matching the pinned modules, and a Unix host with `ps`. From this checkout:
+The first caller is [Crumble](https://github.com/crumble-project/bot), a product where owners run bots that chat. Station knows about jobs, not bots.
+
+## How a job runs
+
+1. You submit a start request with an owner, a stable job ID, the repository bundle, base commit, prompt, and model.
+2. Station records the job in SQLite, creates a Railway sandbox, and starts a detached glia broker with one Axon worker.
+3. You poll for updates. If the worker asks a question, you answer by question ID with selected choices or free text.
+4. Station waits for Axon to settle the work, including subagents, then saves the summary and verifies the exported patch against the base.
+5. Station destroys the sandbox, confirms its destruction, and publishes one terminal event. Results and events remain available for 30 days.
+
+A failed or stopped job reports its outcome rather than a successful patch.
+
+## Guarantees
+
+- One job per start ID. While the job is retained, SQLite deduplicates identical starts within an owner and rejects changed content.
+- The same worker after a Station restart. Station reattaches to the recorded sandbox and checks the session identity instead of launching another worker.
+- One terminal result. Station commits the terminal transition and event together, with a unique database constraint preventing duplicates.
+- Stop stops the whole sandbox. Once a job enters `stopping`, Station waits for Railway to confirm that exact sandbox is `DESTROYED` before reporting `stopped`.
+- No completion while a subagent is running. Station uses Axon's settled outcome, not the end of the root operation or a quiet timer.
+
+Recovery requires the SQLite volume and sandbox to survive. If sandbox creation loses its response before Station records an ID, Station pauses for manual reconciliation. It doesn't create a replacement. An unavailable broker can leave a job waiting for reconnection until you stop it.
+
+## Run the local tests
+
+You need Bun 1.4.4, Git, Python 3, Go matching the pinned modules, and a Unix host with `ps`. No cloud account is needed, but the Axon repository currently requires GitHub access. From this checkout, build the pinned binaries and run the checks:
 
 ```sh
 export STATION_E2E_CWD="$PWD"
@@ -20,21 +44,49 @@ bun install --frozen-lockfile
 bun run check
 ```
 
-Without the binary paths the five process tests skip; unit tests still run. With them the suite exercises concurrent identical starts, question/answer after a SIGKILL, terminal replay after receiver death, worker and descendant termination, child settlement while Station is offline, and applying a verified patch. A passing local suite is **not** release approval.
+If any of the three `STATION_E2E_*` variables is unset, the process tests skip; unit tests still run.
 
-## Service configuration
+## Configuration
 
-Use `bun src/server.ts` with `PORT`, `STATION_TOKEN` (Crumble-only bearer), `STATION_DB` (persistent path), `STATION_RAILWAY_PROJECT`, `STATION_RAILWAY_ENVIRONMENT`, `STATION_RAILWAY_CHECKPOINT`, `STATION_MODEL_URL` and `STATION_MODEL_TOKEN`. The last token goes **inside the worker**: supply only a short-lived, inference-only credential, never a GitHub, operator or Station token. The host needs Bun, Git, scratch disk and an authenticated `railway` CLI with sandbox commands. Restrict HTTP ingress to Crumble. Use a fresh database; there is no migration from the retired Station.
+Run the service with `bun src/server.ts`. These variables configure it:
 
-Prepare a trusted Railway Linux checkpoint with `/usr/local/bin/glia` and `/usr/local/bin/axon` built from the pins above, Python 3, Git, a writable `/station`, no previous launch claim and no secrets. Do not copy the host's home directory. Protected credentials, Git configuration and write remotes do not belong in the repository bundle either. Result artifacts and their event cursors expire 30 days after terminal publication. Backups must use a corresponding retention policy.
+| Variable | Purpose |
+| --- | --- |
+| `PORT` | HTTP port; defaults to `8080`. |
+| `STATION_TOKEN` | Required bearer token for the trusted caller, currently Crumble. |
+| `STATION_DB` | Required SQLite path on a persistent volume. |
+| `STATION_RAILWAY_PROJECT` | Railway project for sandbox operations. |
+| `STATION_RAILWAY_ENVIRONMENT` | Railway environment for sandbox operations. |
+| `STATION_RAILWAY_CHECKPOINT` | Prepared Linux checkpoint containing the pinned binaries, Python 3, and Git. |
+| `STATION_MODEL_URL` | Model service URL passed to Axon. |
+| `STATION_MODEL_TOKEN` | Model credential passed into the worker; use a short-lived, inference-only token. |
 
-A lost create response without an ID is an operator reconciliation, not an instruction to create again. After recording a sandbox ID Station attaches only; Stop destroys the whole sandbox. An unavailable broker can leave a job waiting for reconnection until stopped. Destroy success requires seeing that exact ID marked `DESTROYED` in the scoped listing. A missing/timed-out tombstone is not success. Run one Station process, not replicas sharing a volume.
+Run one Station process, not replicas sharing a volume. The host needs Bun, Git, scratch disk, and an authenticated Railway CLI with sandbox commands. Restrict HTTP access to your trusted caller. Use a fresh database; the retired Station has no migration path.
 
-## Owner-approved Railway smoke (not run)
+The [Railway smoke procedure](docs/railway-smoke.md) includes checkpoint preparation, credential boundaries, retention, and cleanup details.
 
-**Ask before running.** Use an existing disposable project/environment, a prepared credential-free checkpoint and a narrowly scoped test-model grant. The smoke creates **two short-lived sandboxes sequentially**, no permanent service, no public worker endpoint, no GitHub write grant and no pull request. Allow about 20 minutes total. Estimate: cents of compute at ordinary small-sandbox rates; request a **US$1 incremental budget** including inference, not a quoted Railway price. Verify current sandbox/checkpoint and model pricing first. If a new paid project, checkpoint, subscription or larger budget is needed, stop for separate approval. Do not rely on the 120-minute idle timeout for cleanup.
+## HTTP API
 
-1. Record the initial scoped `railway sandbox list --all --json` and the model spend. Run Station on the host with its persistent DB and the configuration above. Prepare a tiny Git bundle and exact base; use the calls in the HTTP contract.
-2. Start the same question-and-edit request twice under the same ID. Require one job, one new sandbox and one Axon PID. Record the sandbox ID, broker/worker PIDs and session ID using provider inspection, not model text. Require a live native question. SIGKILL Station, restart against the same DB, and answer that question. Confirm the sandbox, PID and session did not change. Require a final summary and one terminal cursor on replay. Decode the patch, verify SHA-256, apply against the original base and inspect the edit. Confirm the scoped provider listing shows that sandbox destroyed.
-3. In the second sandbox, ask the worker to start a child that writes a heartbeat and wait at a question. Confirm the PID and growing counter via provider exec. Call Stop. Require `stopped`, one terminal event, provider-confirmed destruction and a subsequent exec failing because that sandbox no longer exists. Merely losing the control connection does not pass.
-4. Check for remaining sandboxes against the initial list, destroy only smoke-owned leftovers by verified ID, revoke the model grant and record IDs, times, CLI version, actual usage and cleanup. An ambiguous create, stalled attach, unconfirmed kill or leaked sandbox fails the smoke; do not mark release safe. The next product gate (separate assignment) is an authorized issue producing a reviewable PR through Crumble without a write credential in the worker.
+Every route requires the bearer token. Except for start, every route also requires the `owner` query parameter.
+
+| Method and route | Purpose |
+| --- | --- |
+| `POST /v1/jobs` | Start a job or retry an identical start. |
+| `GET /v1/jobs/:id` | Read status, questions, summary, failure, and result. |
+| `POST /v1/jobs/:id/answer` | Answer a question by ID. |
+| `POST /v1/jobs/:id/stop` | Request sandbox termination. |
+| `GET /v1/events` | Poll events with the `after` cursor. |
+
+The [HTTP contract](docs/crumble-integration.md) describes payloads, answer retries, cursor handling, and patch verification. Events use cursor polling, not a live stream. Your caller handles authorization and publishes patches; Station never opens a pull request.
+
+## Status
+
+The local tests run real Station, glia, and Axon processes with a stand-in Railway CLI and scripted model endpoint. They verify duplicate starts, questions and answers across a restart, terminal replay, descendant termination, subagent settlement, patch application, and rejected-model cleanup. A small SQLite receiver tests deduplication instead of the full Crumble product.
+
+One Railway smoke test passed on 2026-12-10, covering launch, reconnect, Stop, and teardown. The [smoke procedure](docs/railway-smoke.md) documents how to repeat it. Local tests alone don't establish Railway behavior.
+
+Station deliberately has no desktop jobs, CLI remote endpoint, alternate sandbox provider, or stored transcript API. Publishing an authorized issue as a reviewable pull request through Crumble remains a separate product gate. The [cut plan](docs/cut-plan.md) records the design history, not the current API contract.
+
+## License
+
+[GNU AGPL-3.0-only](LICENSE). Dependency notices are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
