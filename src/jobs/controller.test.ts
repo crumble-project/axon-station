@@ -1,6 +1,13 @@
 import { afterEach, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { mkdtemp, rm, readdir, readFile } from "node:fs/promises";
+import {
+  mkdtemp,
+  rm,
+  readdir,
+  readFile,
+  mkdir,
+  writeFile,
+} from "node:fs/promises";
 import path from "node:path";
 import { JobController } from "./controller";
 import type { JobControllerOptions, JobInput } from "./controller";
@@ -139,7 +146,7 @@ realTest(
         },
       ],
     });
-    await jobs.submit("owner", "job", input("one", "desktop"));
+    await jobs.submit("owner", "job", input());
     await jobs.idle();
     expect((await jobs.get("owner", "job")).status).toBe("completed");
     const nativeDirectory = path.join(
@@ -364,22 +371,20 @@ test("explicit retry uses a new stable assignment ID", async () => {
   ]);
 });
 
-test("desktop assignments serialize while coding assignments can overlap", async () => {
-  const { jobs, runs } = await fixture();
-  await jobs.submit("owner", "desktop-a", input("a", "desktop"));
-  await jobs.submit("owner", "desktop-b", input("b", "desktop"));
-  await jobs.submit("owner", "coding", input("c"));
-  await until(() => runs.length === 2);
-  expect((await jobs.get("owner", "desktop-b")).status).toBe("queued");
-  expect(runs.map((run) => run.options.jobId).sort()).toEqual([
-    "coding",
-    "desktop-a",
-  ]);
-  runs
-    .find((run) => run.options.jobId === "desktop-a")!
-    .finish({ status: "completed", sessionId: "session" });
-  await until(() => runs.length === 3);
-  expect(runs[2]!.options.jobId).toBe("desktop-b");
+test("desktop jobs fail closed before acquiring tools or starting native storage", async () => {
+  const { jobs, runs, options } = await fixture({
+    desktop: async () => {
+      throw new Error("must not acquire desktop");
+    },
+  });
+  await jobs.submit("owner", "desktop", input("a", "desktop"));
+  await jobs.idle();
+  const job = await jobs.get("owner", "desktop");
+  expect(job.status).toBe("failed");
+  expect(job.detail).toContain("non-persisting");
+  expect(job.sessionId).toBeUndefined();
+  expect(runs).toEqual([]);
+  expect(await readdir(options.dataDir)).toEqual([]);
 });
 
 test("restart marks running operations interrupted without replaying them", async () => {
@@ -392,7 +397,7 @@ test("restart marks running operations interrupted without replaying them", asyn
     appendEvent: () => {},
   });
   try {
-    recovered.recover();
+    await recovered.recover();
     expect((await recovered.get("owner", "job")).status).toBe("interrupted");
     await recovered.idle();
     expect((await recovered.get("owner", "job")).detail).toContain(
@@ -402,6 +407,29 @@ test("restart marks running operations interrupted without replaying them", asyn
     await recovered.close();
     restored.close();
   }
+});
+
+test("startup discards interrupted desktop native storage without replaying it", async () => {
+  const { jobs, db, options, runs } = await fixture();
+  await jobs.submit("owner", "desktop", input("a", "desktop"));
+  await jobs.idle();
+  const job = await jobs.get("owner", "desktop");
+  job.status = "running";
+  job.sessionId = "unsafe-native-session";
+  db.query(
+    "UPDATE station_jobs SET status='running',data=? WHERE id='desktop'",
+  ).run(JSON.stringify(job));
+  const native = path.join(options.dataDir, "jobs", "desktop", "sessions");
+  await mkdir(native, { recursive: true });
+  await writeFile(path.join(native, "raw.jsonl"), "filled-secret screenshot");
+  await jobs.recover();
+  expect((await jobs.get("owner", "desktop")).status).toBe("interrupted");
+  expect((await jobs.get("owner", "desktop")).sessionId).toBeUndefined();
+  expect(await readdir(path.join(options.dataDir, "jobs"))).toEqual([]);
+  expect(runs).toEqual([]);
+  expect(JSON.stringify(await jobs.history("owner", "desktop"))).not.toContain(
+    "filled-secret",
+  );
 });
 
 test("event persistence failure rolls back the accepted job", async () => {

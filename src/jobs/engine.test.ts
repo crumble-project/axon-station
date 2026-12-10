@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { JobEngine, type JobEvent } from "./engine";
 import { buildGuestConfig } from "./guest-bridge";
@@ -25,7 +25,13 @@ function fixture(
   const engine = new JobEngine({
     jobId: "job-1",
     workspaceId: "workspace-1",
-    kind: "desktop",
+    kind: "coding",
+    guest: {
+      command: [
+        process.env["STATION_TEST_AXON_BIN"] ?? Bun.which("axon") ?? "axon",
+        "guest",
+      ],
+    },
     storageDir: path.join(root, "store"),
     cwd: root,
     backend,
@@ -60,6 +66,36 @@ function fixture(
 }
 const realTest =
   Bun.which("axon") || process.env["STATION_TEST_AXON_BIN"] ? test : test.skip;
+test("desktop native execution refuses plaintext storage before writing anything", async () => {
+  const root = mkdtempSync(path.join(import.meta.dir, ".test-"));
+  roots.push(root);
+  const engine = new JobEngine({
+    jobId: "private-desktop",
+    workspaceId: "workspace",
+    kind: "desktop",
+    cwd: root,
+    storageDir: path.join(root, "must-not-exist"),
+    backend: { kind: "scripted", replies: [] },
+    workspace: {
+      keepAwake: () => {
+        throw new Error("must not acquire");
+      },
+      sync: async () => {},
+    },
+    emit: async () => {
+      throw new Error("must not publish");
+    },
+  });
+  engines.push(engine);
+  await expect(
+    engine.run({
+      assignmentId: "a",
+      task: "filled-secret",
+      context: "screenshot",
+    }),
+  ).rejects.toThrow("non-persisting runtime");
+  expect(readdirSync(root)).toEqual([]);
+});
 test("refuses an omitted guest transport instead of launching on the host", () => {
   expect(() => buildGuestConfig({ bridgeCommand: [] })).toThrow(
     "explicit guest",

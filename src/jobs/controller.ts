@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
-import { mkdir } from "node:fs/promises";
+import { mkdir, rm } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
 import { JobEngine } from "./engine";
@@ -226,7 +226,11 @@ export class JobController {
         return Object.fromEntries(
           await Promise.all(
             Object.entries(item).map(
-              async ([key, val]) => [key, await visit(val)] as const,
+              async ([key, val]) =>
+                [
+                  await this.options.redact(workspace, key),
+                  await visit(val),
+                ] as const,
             ),
           ),
         );
@@ -415,9 +419,22 @@ export class JobController {
     this.pump();
     return this.get(owner, id);
   }
-  recover() {
+  async recover() {
     if (this.active.size) {
       throw new Error("Cannot recover an active controller");
+    }
+    for (const { id } of this.options.db
+      .query<{ id: string }, []>(
+        "SELECT id FROM station_jobs WHERE kind='desktop'",
+      )
+      .all()) {
+      await rm(path.join(this.options.dataDir, "jobs", id), {
+        recursive: true,
+        force: true,
+      });
+      const job = this.require(id);
+      job.sessionId = undefined;
+      this.save(job);
     }
     this.transaction(() => {
       for (const { id } of this.options.db
@@ -494,18 +511,17 @@ export class JobController {
     let transport:
       Awaited<ReturnType<JobControllerOptions["guest"]>> | undefined;
     try {
+      if (job.kind === "desktop") {
+        await rm(storageDir, { recursive: true, force: true });
+        throw new Error("Desktop native jobs require a non-persisting runtime");
+      }
       await this.options.assertWorkspace(job.owner, job.workspaceId);
       const approved = await this.options.approveEndpoints(
         job.owner,
         job.input,
         id,
       );
-      let tools: ReadonlyArray<AxonClientTool> | undefined;
-      if (job.kind === "coding") {
-        transport = await this.options.guest(job.workspaceId);
-      } else {
-        tools = await this.options.desktop(job.owner, job.workspaceId, job.id);
-      }
+      transport = await this.options.guest(job.workspaceId);
       if (this.read(id)?.status !== "running") {
         return;
       }
@@ -529,7 +545,6 @@ export class JobController {
         ...(this.options.axonBin && { axonBin: this.options.axonBin }),
         ...(transport && { guest: transport.config }),
         workspace: this.options.workspace,
-        ...(tools && { desktopTools: tools }),
         ...(job.sessionId && { resume: job.sessionId }),
         emit: (event) => this.acceptEvent(job, event),
       });
@@ -566,8 +581,12 @@ export class JobController {
           return;
         }
         current.status = "failed";
+        current.sessionId =
+          job.kind === "desktop" ? undefined : current.sessionId;
         current.detail =
-          "Job failed; previous effects may be uncertain. Explicit retry required.";
+          job.kind === "desktop"
+            ? "Desktop native jobs disabled: a verified non-persisting Axon runtime is required. Previous effects may be uncertain."
+            : "Job failed; previous effects may be uncertain. Explicit retry required.";
         this.status(current);
       });
       this.options.onError?.(error);
@@ -576,9 +595,13 @@ export class JobController {
         await active.engine?.close();
       } finally {
         try {
-          await sanitizeNativeStorage(storageDir, (text) =>
-            this.options.redact(job.workspaceId, text),
-          );
+          if (job.kind === "desktop") {
+            await rm(storageDir, { recursive: true, force: true });
+          } else {
+            await sanitizeNativeStorage(storageDir, (text) =>
+              this.options.redact(job.workspaceId, text),
+            );
+          }
         } finally {
           await transport?.close();
         }

@@ -712,7 +712,7 @@ export async function createApp(
         );
       }
     }
-    jobs.recover();
+    await jobs.recover();
   } catch (error) {
     await sessions.dispose();
     await desktop.close();

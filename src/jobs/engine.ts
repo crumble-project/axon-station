@@ -81,15 +81,10 @@ export class JobEngine {
     if (o.kind === "coding" && !o.guest?.command.length) {
       throw new Error("Coding requires an explicit guest transport");
     }
-    if (o.kind === "desktop" && !o.desktopTools?.length) {
-      throw new Error("Desktop requires protected desktop tools");
-    }
-    if (
-      o.kind === "desktop" &&
-      o.mcp?.servers.length &&
-      !o.mcp.approvedForDesktop
-    ) {
-      throw new Error("MCP is coding-only unless approved for desktop");
+    if (o.kind === "desktop") {
+      throw new Error(
+        "Desktop native jobs disabled: Axon RPC requires plaintext session storage; a verified non-persisting runtime is required",
+      );
     }
     if (
       o.mcp &&
@@ -187,17 +182,18 @@ export class JobEngine {
               { name: "assignment_context", text: assignment.context },
             ],
           },
-          guest: o.kind === "coding" ? o.guest : undefined,
-          coding: o.kind === "coding",
+          guest: o.guest,
+          coding: true,
           workspaces: o.workspace,
-          builtins:
-            o.kind === "coding"
-              ? ["codemode", "context_recall", "read", "write", "edit", "bash"]
-              : ["codemode", "context_recall"],
-          clientTools: [
-            ask,
-            ...(o.kind === "desktop" ? (o.desktopTools ?? []) : []),
+          builtins: [
+            "codemode",
+            "context_recall",
+            "read",
+            "write",
+            "edit",
+            "bash",
           ],
+          clientTools: [ask],
           mcpServers: o.mcp?.servers,
           trustedMcpUrls: o.mcp?.trustedUrls,
           autoContinue: false,
@@ -219,9 +215,7 @@ export class JobEngine {
           });
         }
       } else {
-        await this.session.setTools({
-          tools: [ask, ...(o.kind === "desktop" ? (o.desktopTools ?? []) : [])],
-        });
+        await this.session.setTools({ tools: [ask] });
       }
       const session = this.session;
       await session.setSections([
